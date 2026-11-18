@@ -1,0 +1,27 @@
+# 统一换行：源码强制 LF，Windows 专有文件保持 CRLF
+* text=auto eol=lf
+
+*.cpp   text eol=lf
+*.h     text eol=lf
+*.ui    text eol=lf
+*.pro   text eol=lf
+*.pri   text eol=lf
+*.md    text eol=lf
+*.py    text eol=lf
+*.sh    text eol=lf
+*.conf  text eol=lf
+*.ini   text eol=lf
+
+*.bat   text eol=crlf
+*.ps1   text eol=crlf
+
+# 二进制：禁止任何行尾转换，避免静态库/DLL 被破坏
+*.dll   binary
+*.lib   binary
+*.a     binary
+*.def   binary
+*.dylib binary
+*.so    binary
+*.png   binary
+*.jpg   binary
+*.mp4   binary

@@ -1,0 +1,67 @@
+# ============================================================
+# VideoPro 1.0 —— 忽略规则
+# 原则：只提交"人写的代码 + 构建必需的第三方二进制"，
+#       构建产物、本机配置、密钥一律不入库。
+# ============================================================
+
+# ---------- 构建产物（可随时重新生成）----------
+VideoPro/build/
+build-*/
+build/
+debug/
+release/
+*.exe
+*.o
+*.obj
+
+# qmake / moc / uic 生成物
+Makefile
+Makefile.*
+*.Debug
+*.Release
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+.qmake.stash
+*.qmake.stash
+
+# IDE 本机配置
+*.pro.user
+*.pro.user.*
+*.autosave
+.vscode/
+.idea/
+*.swp
+*~
+
+# ---------- 本机配置与密钥（绝不能入库）----------
+MediaServer/config.ini
+
+# ---------- 服务端构建产物 ----------
+MediaServer/videopro
+MediaServer/Makefile*
+MediaServer/*.o
+
+# ---------- 第三方库：体积大，按 README 自行放置 ----------
+# 客户端构建需要 res/opencv（约 80MB）
+res/opencv/
+
+# 注意：VideoPro/ffmpeg-4.2.2 与 VideoPro/SDL2-2.0.10 是构建必需的头/静态库，
+# 合计约 63MB，体积可接受，正常入库，方便整仓 clone 后直接编译。
+
+# ---------- 开发期临时产物 ----------
+screenshots/
+tmp/
+*.bak
+*.bak-*
+*.orig
+*.rej
+
+# ---------- 工具链记忆（WorkBuddy 项目数据）----------
+.workbuddy/
+
+# ---------- 系统文件 ----------
+Thumbs.db
+Desktop.ini
+.DS_Store

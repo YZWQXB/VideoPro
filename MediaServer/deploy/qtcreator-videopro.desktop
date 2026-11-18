@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Qt Creator (videopro, 9100)
+Comment=VideoPro 服务端开发用：IDE 内运行的服务端走 9100/8181，与常驻服务并存
+Exec=/home/xiaobai/.local/bin/videopro-ide %F
+Icon=qtcreator
+Terminal=false
+Categories=Development;IDE;Qt;
+StartupWMClass=QtCreator

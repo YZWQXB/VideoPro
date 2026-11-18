@@ -1,0 +1,33 @@
+=== user ===
+xiaobai
+HOME=/home/xiaobai
+=== ip ===
+192.168.81.130 
+=== dpkg openssh-server ===
+=== apt install ===
+Ign:3 http://security.ubuntu.com/ubuntu jammy-updates/main amd64 ncurses-term all 6.3-2ubuntu0.2
+Err:3 http://security.ubuntu.com/ubuntu jammy-updates/main amd64 ncurses-term all 6.3-2ubuntu0.2
+  404  Not Found [IP: 218.24.87.20 80]
+Fetched 10.1 kB in 2s (6,024 B/s)
+E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/o/openssh/openssh-sftp-server_8.9p1-3ubuntu0.16_amd64.deb  404  Not Found [IP: 218.24.87.20 80]
+E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/o/openssh/openssh-server_8.9p1-3ubuntu0.16_amd64.deb  404  Not Found [IP: 218.24.87.20 80]
+E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/n/ncurses/ncurses-term_6.3-2ubuntu0.2_all.deb  404  Not Found [IP: 218.24.87.20 80]
+E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?
+=== systemctl ===
+Failed to enable unit: Unit file ssh.service does not exist.
+Failed to start ssh.service: Unit ssh.service not found.
+inactive
+=== listen ===
+no 22 listener
+=== ufw ===
+Status: inactive
+=== authorized_keys ===
+pubkey installed
+1
+=== qt/mysql/ffmpeg ===
+QMake version 3.1
+Using Qt version 5.15.3 in /usr/lib/x86_64-linux-gnu
+/usr/bin/mysql
+/usr/local/bin/ffmpeg
+/usr/local/nginx/sbin/nginx
+=== done ===

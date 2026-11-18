@@ -1,0 +1,48 @@
+=== sources.list ===
+deb http://mirrors.aliyun.com/ubuntu/ jammy main restricted
+deb http://mirrors.aliyun.com/ubuntu/ jammy-updates main restricted
+deb http://mirrors.aliyun.com/ubuntu/ jammy universe
+deb http://mirrors.aliyun.com/ubuntu/ jammy-updates universe
+deb http://mirrors.aliyun.com/ubuntu/ jammy multiverse
+deb http://mirrors.aliyun.com/ubuntu/ jammy-updates multiverse
+deb http://mirrors.aliyun.com/ubuntu/ jammy-backports main restricted universe multiverse
+deb http://security.ubuntu.com/ubuntu jammy-security main restricted
+deb http://security.ubuntu.com/ubuntu jammy-security universe
+deb http://security.ubuntu.com/ubuntu jammy-security multiverse
+deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu jammy stable
+deb [arch=amd64 signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu jammy main
+=== apt-get update ===
+Get:37 http://security.ubuntu.com/ubuntu jammy-security/restricted amd64 Packages [6,613 kB]
+Get:38 http://security.ubuntu.com/ubuntu jammy-security/restricted i386 Packages [52.8 kB]
+Get:39 http://security.ubuntu.com/ubuntu jammy-security/restricted Translation-en [1,272 kB]
+Get:40 http://security.ubuntu.com/ubuntu jammy-security/universe amd64 Packages [1,057 kB]
+Get:41 http://security.ubuntu.com/ubuntu jammy-security/universe i386 Packages [715 kB]
+Get:42 http://security.ubuntu.com/ubuntu jammy-security/universe Translation-en [238 kB]
+Get:43 http://security.ubuntu.com/ubuntu jammy-security/universe amd64 DEP-11 Metadata [127 kB]
+Get:44 http://security.ubuntu.com/ubuntu jammy-security/multiverse i386 Packages [12.3 kB]
+Get:45 http://security.ubuntu.com/ubuntu jammy-security/multiverse amd64 Packages [79.6 kB]
+Get:46 http://security.ubuntu.com/ubuntu jammy-security/multiverse Translation-en [13.6 kB]
+Fetched 35.0 MB in 29s (1,204 kB/s)
+Reading package lists...
+=== install openssh-server ===
+Creating SSH2 RSA key; this may take some time ...
+3072 SHA256:I12rwmAgWA3SL0x7JGrLAQndQkKLfUjKSEbU8u06cjA root@xiaobai-virtual-machine (RSA)
+Creating SSH2 ECDSA key; this may take some time ...
+256 SHA256:B20UlqYzOWYv6efkxoAkKYMJDusstNc4qIRVy33oKFo root@xiaobai-virtual-machine (ECDSA)
+Creating SSH2 ED25519 key; this may take some time ...
+256 SHA256:04gDq6j4/vnfy6sHSxc9OtGsdBkZ1fpRAcn18SyFeuM root@xiaobai-virtual-machine (ED25519)
+Created symlink /etc/systemd/system/sshd.service → /lib/systemd/system/ssh.service.
+Created symlink /etc/systemd/system/multi-user.target.wants/ssh.service → /lib/systemd/system/ssh.service.
+rescue-ssh.target is a disabled or a static unit, not starting it.
+ssh.socket is a disabled or a static unit, not starting it.
+Processing triggers for man-db (2.10.2-1) ...
+Processing triggers for ufw (0.36.1-4ubuntu0.1) ...
+=== enable now ===
+Synchronizing state of ssh.service with SysV service script with /lib/systemd/systemd-sysv-install.
+Executing: /lib/systemd/systemd-sysv-install enable ssh
+Failed to enable unit: Refusing to operate on alias name or linked unit file: sshd.service
+=== state ===
+active
+active
+LISTEN 0      128          0.0.0.0:22         0.0.0.0:*          
+LISTEN 0      128             [::]:22            [::]:*          

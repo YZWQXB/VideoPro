@@ -1,0 +1,393 @@
+#include "dialog.h"
+#include "loadlogin.h"
+#include "net/netclient.h"
+#include "videomenu.h"
+#include "live/livewindow.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QLineEdit>
+#include <QNetworkProxyFactory>
+#include <QPushButton>
+#include <QSettings>
+#include <QStringList>
+#include <QTimer>
+
+#include <iostream>
+using namespace  std;
+
+extern "C"
+{
+ #include "libavcodec/avcodec.h"
+ #include "libavformat/avformat.h"
+ #include "libavutil/pixfmt.h"
+ #include "libswscale/swscale.h"
+ #include "libavformat/avformat.h"
+ #include "libavdevice/avdevice.h"
+ #include"libswresample/swresample.h"
+ #include"libavutil/time.h"
+ #include "SDL.h"
+}
+
+/**
+ * 启动流程：
+ *   登录 / 注册（请求 VM 上的 videopro 服务端）→ 成功后才进主界面（VideoMenu）
+ * 原播放器窗口（dialog.h）未改动，随时可退回旧流程。
+ *
+ * 调试开关（--server 会被单独摘出来，可与其它参数任意组合）：
+ *   --server <host:port>   覆盖服务端地址，优先于 QSettings 里的值
+ *   --menu                 跳过登录直接进主界面
+ *   --live                 直接打开直播工作室
+ *   --shot <png> [page]    主界面渲染成图片后退出
+ *   --shot-live <png>      直播工作室渲染成图片后退出
+ *   --shot-login <png>     登录页截图
+ *   --shot-register <png>  注册页截图
+ */
+#undef main
+int main(int argc, char *argv[])
+{
+    // 高 DPI 缩放需在 QApplication 构造前设置，否则 125%/150% 缩放下布局会挤
+    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QApplication a(argc, argv);
+
+    // 服务端在局域网/本机，不能走系统代理：开着 Clash 一类工具时，
+    // Qt 会把 192.168.x 的 TCP 也交给代理，表现成 "proxy type is invalid"
+    QNetworkProxyFactory::setUseSystemConfiguration(false);
+
+    // 全局样式：所有配色/圆角/状态样式集中在 resources/style.qss
+    QFile qss(QStringLiteral(":/style.qss"));
+    if (qss.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        a.setStyleSheet(QString::fromUtf8(qss.readAll()));
+        qss.close();
+    }
+
+    // ---- 参数解析：先把 --server 摘出来，剩下的位置参数保持原有含义 ----
+    QStringList args;
+    QString serverOverride;
+    for (int i = 1; i < argc; ++i)
+    {
+        const QString arg = QString::fromLocal8Bit(argv[i]);
+        if (arg == QStringLiteral("--server") && i + 1 < argc)
+        {
+            serverOverride = QString::fromLocal8Bit(argv[++i]);
+            continue;
+        }
+        args.append(arg);
+    }
+
+    const QString arg1 = args.value(0);
+    const QString arg2 = args.value(1);
+    const QString arg3 = args.value(2);
+
+    // ---- 服务端地址：命令行 > QSettings > 127.0.0.1:9000 ----
+    QSettings settings(QStringLiteral("VideoPro"), QStringLiteral("client"));
+    QString host = settings.value(QStringLiteral("server/host"),
+                                  QStringLiteral("127.0.0.1")).toString();
+    quint16 port = quint16(settings.value(QStringLiteral("server/port"), 9000).toInt());
+
+    if (!serverOverride.isEmpty())
+    {
+        const int colon = serverOverride.lastIndexOf(QLatin1Char(':'));
+        if (colon > 0)
+        {
+            host = serverOverride.left(colon);
+            port = quint16(serverOverride.mid(colon + 1).toInt());
+        }
+        // --server 指定后持久化，避免下次裸启动（双击/IDE Run）回退到默认地址连不上
+        settings.setValue(QStringLiteral("server/host"), host);
+        settings.setValue(QStringLiteral("server/port"), int(port));
+        settings.sync();
+    }
+    NetClient::instance()->setEndpoint(host, port);
+    qInfo("[main] server endpoint = %s", qPrintable(NetClient::instance()->endpointText()));
+
+    //这里简单的输出一个版本号
+    cout << "Hello FFmpeg!" << endl;
+    av_register_all();
+    unsigned version = avcodec_version();
+    cout << "version is:" << version<<endl;
+
+    const bool shotLogin = (arg1 == QStringLiteral("--shot-login"));
+    const bool shotRegister = (arg1 == QStringLiteral("--shot-register"));
+    const bool shotLive = (arg1 == QStringLiteral("--shot-live"));
+    const bool previewMenu = (arg1 == QStringLiteral("--menu")
+                              || arg1 == QStringLiteral("--shot")
+                              || arg1 == QStringLiteral("--play")
+                              || arg1 == QStringLiteral("--seek-test")
+                              || arg1 == QStringLiteral("--upload")
+                              || arg1 == QStringLiteral("--scan")
+                              || arg1 == QStringLiteral("--hover")
+                              || arg1 == QStringLiteral("--failures")
+                              || arg1 == QStringLiteral("--tv-play")
+                              || arg1 == QStringLiteral("--category")
+                              || arg1 == QStringLiteral("--push")
+                              || arg1 == QStringLiteral("--try-login")
+                              || arg1 == QStringLiteral("--live"));
+
+    if (shotLogin || shotRegister)
+    {
+        loadlogin login;
+        login.showPage(shotRegister ? 1 : 0);
+        login.show();
+        QTimer::singleShot(600, [&login, arg2]() {
+            if (!arg2.isEmpty())
+                login.grab().save(arg2);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    if (shotLive || arg1 == QStringLiteral("--live"))
+    {
+        LiveWindow live;
+        live.setStreamUrl(QStringLiteral("rtmp://%1:1935/live/videopro").arg(host));
+        live.show();
+        if (shotLive)
+        {
+            QTimer::singleShot(2000, [&live, arg2]() {
+                if (!arg2.isEmpty())
+                    live.grab().save(arg2);
+                qApp->quit();
+            });
+        }
+        return a.exec();
+    }
+
+    // 调试用：--try-login <phone> <pwd> 自动填表并点登录，按结果返回码退出
+    // 0 = 登录成功；2 = 失败或超时。用于在没有人工干预的情况下验证整条链路。
+    if (arg1 == QStringLiteral("--try-login"))
+    {
+        loadlogin login;
+        if (auto *acc = login.findChild<QLineEdit *>(QStringLiteral("le_account")))
+            acc->setText(arg2);
+        if (auto *pwd = login.findChild<QLineEdit *>(QStringLiteral("le_password")))
+            pwd->setText(arg3);
+
+        login.show();
+        QTimer::singleShot(400, &login, [&login]() {
+            if (auto *btn = login.findChild<QPushButton *>(QStringLiteral("pb_login")))
+                btn->click();
+        });
+
+        // 第 4 个位置参数可选：失败后把窗口连同提示一起截下来
+        const QString shotPath = args.value(3);
+        QTimer::singleShot(1800, &login, [&login, shotPath]() {
+            if (!shotPath.isEmpty() && login.isVisible())
+                login.grab().save(shotPath);
+            qApp->quit();
+        });
+
+        a.exec();
+
+        const bool ok = NetClient::instance()->isLoggedIn();
+        qInfo("[test] login result = %s", ok ? "accepted" : "rejected");
+        if (!ok)
+            return 2;
+
+        // 第 5 个位置参数可选：登录成功后进主界面、停在设置页并截图（核对账号状态）
+        const QString menuShot = args.value(4);
+        if (!menuShot.isEmpty())
+        {
+            VideoMenu menu;
+            menu.showPage(7);   // 设置页（删除短视频后索引前移）
+            menu.show();
+            QTimer::singleShot(900, [&menu, menuShot]() {
+                menu.grab().save(menuShot);
+                qApp->quit();
+            });
+            return a.exec();
+        }
+        return 0;
+    }
+
+    // 调试用：--seek-test <url> [秒数个逗号列表] 依次做多次跳转，打印每次耗时
+    if (arg1 == QStringLiteral("--seek-test"))
+    {
+        auto *dialog = new Dialog();
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->playMedia(arg2, QStringLiteral("跳转测试"));
+        dialog->show();
+
+        QStringList plan = arg3.split(QLatin1Char(','), QString::SkipEmptyParts);
+        if (plan.isEmpty())
+            plan << QStringLiteral("15") << QStringLiteral("4");
+
+        int delay = 3000;
+        for (const QString &sec : plan)
+        {
+            const int target = sec.trimmed().toInt();
+            QTimer::singleShot(delay, dialog, [dialog, target]() { dialog->debugSeekTo(target); });
+            delay += 1500;      // 每次跳转留 1.5s，够看完"首帧"日志
+        }
+        QTimer::singleShot(delay + 1500, []() { qApp->quit(); });
+        return a.exec();
+    }
+
+    if (!previewMenu)
+    {
+        loadlogin login;
+        if (login.exec() != QDialog::Accepted)
+            return 0;   // 用户关闭了登录框，或登录失败后主动退出
+    }
+
+    VideoMenu menu;
+    menu.show();
+    menu.raise();
+    menu.activateWindow();
+
+    if (arg1 == QStringLiteral("--shot"))
+    {
+        // 预览模式也先登录：收藏/历史这些页面没有 token 就是空的，截图看不出问题
+        NetClient::instance()->login(QStringLiteral("13900000001"), QStringLiteral("123456"));
+
+        if (!arg3.isEmpty())
+        {
+            const int page = arg3.toInt();
+            QTimer::singleShot(1200, &menu, [&menu, page]() { menu.showPage(page); });
+        }
+
+        // 第 4 个位置参数可选：当作搜索词，用来验证搜索链路
+        const QString keyword = args.value(3);
+        if (!keyword.isEmpty())
+        {
+            if (auto *edit = menu.findChild<QLineEdit *>(QStringLiteral("le_search")))
+                edit->setText(keyword);
+            QTimer::singleShot(400, &menu, [&menu]() {
+                QMetaObject::invokeMethod(&menu, "onSearch", Qt::QueuedConnection);
+            });
+        }
+
+        QTimer::singleShot(2600, [&menu, arg2]() {
+            menu.grab().save(arg2);
+            qApp->quit();
+        });
+    }
+
+    // 调试用：--push <rtmpUrl> <png> 打开直播工作室、自动开播、5 秒后截图
+    if (arg1 == QStringLiteral("--push"))
+    {
+        auto *live = new LiveWindow();
+        live->setAttribute(Qt::WA_DeleteOnClose);
+        live->setStreamUrl(arg2);
+        live->show();
+        QTimer::singleShot(1500, live, [live]() {
+            if (auto *btn = live->findChild<QPushButton *>(QStringLiteral("pb_start")))
+                btn->click();
+        });
+        QTimer::singleShot(6000, live, [live, arg3]() {
+            if (!arg3.isEmpty())
+                live->grab().save(arg3);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--tv-play <png> 进电视页并点击第一个频道（复现播放崩溃）
+    if (arg1 == QStringLiteral("--tv-play"))
+    {
+        VideoMenu menu;
+        menu.show();
+        QTimer::singleShot(1000, &menu, [&menu]() { menu.debugPlayFirstTvChannel(); });
+        QTimer::singleShot(4500, [arg2]() {
+            if (QWidget *active = QApplication::activeWindow())
+                active->grab().save(arg2);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--failures <png> 打开"转码失败任务"面板并截图
+    if (arg1 == QStringLiteral("--failures"))
+    {
+        VideoMenu menu;
+        menu.show();
+        QTimer::singleShot(900, &menu, [&menu]() { menu.showFailedTasks(); });
+        QTimer::singleShot(2800, [arg2]() {
+            if (QWidget *active = QApplication::activeWindow())
+                active->grab().save(arg2);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--hover <png> 首页加载后对第一张卡片触发悬停预览并截图
+    if (arg1 == QStringLiteral("--hover"))
+    {
+        VideoMenu menu;
+        menu.show();
+        QTimer::singleShot(1600, &menu, [&menu]() { menu.debugHoverFirst(); });
+        QTimer::singleShot(4200, &menu, [&menu, arg2]() {
+            if (!arg2.isEmpty())
+                menu.grab().save(arg2);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--category <code> <png> 按分类加载后截图（验证分类目录读取）
+    if (arg1 == QStringLiteral("--category"))
+    {
+        VideoMenu menu;
+        menu.show();
+        menu.showCategory(arg2);
+        QTimer::singleShot(2600, &menu, [&menu, arg3]() {
+            if (!arg3.isEmpty())
+                menu.grab().save(arg3);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--scan <dir> <png> 扫描目录后截图（验证本地媒体库）
+    if (arg1 == QStringLiteral("--scan"))
+    {
+        VideoMenu menu;
+        menu.show();
+        menu.scanFolder(arg2);
+        menu.showPage(5);   // 本地媒体库（删除短视频后索引前移）
+        QTimer::singleShot(4000, &menu, [&menu, arg3]() {
+            if (!arg3.isEmpty())
+                menu.grab().save(arg3);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--upload <file> <png> 直接投递一个上传任务，8 秒后截图
+    if (arg1 == QStringLiteral("--upload"))
+    {
+        VideoMenu menu;
+        menu.show();
+
+        // 上传接口要 token，调试模式先用测试账号登录
+        NetClient::instance()->login(QStringLiteral("13900000001"), QStringLiteral("123456"));
+        QTimer::singleShot(1200, &menu, [&menu, arg2]() {
+            menu.enqueueUpload(QStringList{arg2});
+        });
+        QTimer::singleShot(8000, &menu, [&menu, arg3]() {
+            if (!arg3.isEmpty())
+                menu.grab().save(arg3);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--play <url> <png> 用播放器打开地址，缓冲 4 秒后截图
+    if (arg1 == QStringLiteral("--play"))
+    {
+        auto *dialog = new Dialog();
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        // 第 4 个位置参数可选：起始秒数（验证续播）
+        dialog->playMedia(arg2, QStringLiteral("播放测试"), args.value(3).toInt());
+        dialog->show();
+        QTimer::singleShot(4000, [dialog, arg3]() {
+            if (!arg3.isEmpty())
+                dialog->grab().save(arg3);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    return a.exec();
+}
