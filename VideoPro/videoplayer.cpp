@@ -298,15 +298,25 @@ void VideoPlayer::  run()
     input_runner.quit = &m_videoState.quit;
     input_runner.seekFlag = &m_videoState.seek_req;
     //3. 打开视频文件
-    // rw_timeout：给网络读设上限。HLS 取分片时如果卡住，读线程会一直停在 av_read_frame 里，
-    // 期间 seek 只能干等（中断回调在同一段 IO 内不一定被轮询到）。
-    // 限到 0.5 秒后，最坏情况也能在半秒内回到"可响应 seek"的循环点。
+    // rw_timeout：给网络读设上限，避免卡死时读线程一直停在 av_read_frame。
+    // 注意不能设太小：HLS 单个切片可能十几 MB，0.5 秒会被截断，
+    // 表现为 "Error decoding the received TLS packet"（远程提前关连接）。
+    // 10 秒对"卡住就退出"足够敏感，也不会误伤大分片。
     AVDictionary *openOpts = NULL;
+    const QString scheme = QString::fromUtf8(file_path);
+    const bool isNetwork = scheme.startsWith(QStringLiteral("http://"))
+            || scheme.startsWith(QStringLiteral("https://"))
+            || scheme.startsWith(QStringLiteral("rtmp"));
+
     // 自签证书：https 的 HLS 需要跳过校验（内网部署；换成正规证书后应删掉这行）
-    if (QString::fromUtf8(file_path).startsWith(QStringLiteral("https://")))
+    if (scheme.startsWith(QStringLiteral("https://")))
         av_dict_set(&openOpts, "tls_verify", "0", 0);
-    av_dict_set(&openOpts, "rw_timeout", "500000", 0);
-    av_dict_set(&openOpts, "timeout", "500000", 0);
+
+    if (isNetwork)
+    {
+        av_dict_set(&openOpts, "rw_timeout", "10000000", 0);   // 10s
+        av_dict_set(&openOpts, "timeout", "10000000", 0);
+    }
     int res = avformat_open_input(&pFormatCtx, file_path, NULL, &openOpts);
     av_dict_free(&openOpts);
     if( res < 0 )

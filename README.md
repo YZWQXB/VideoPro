@@ -99,7 +99,17 @@ python test_failure_visibility.py   # 转码失败可见性与重试
 
 ### 录制文件清理
 
-直播录像落在 `/var/media/live`（nginx-rtmp `record all`），按保留期自动清理：
+直播录像落在 `/var/media/live`（nginx-rtmp `record all`），按保留期自动清理。
+
+> ⚠️ 部署时**目录属主必须是 nginx worker 用户**，否则录像静默失败
+> （`error.log` 里是 `record: failed to open file ... (13: Permission denied)`）：
+>
+> ```bash
+> sudo chown nobody:xiaobai /var/media/live && sudo chmod 775 /var/media/live
+> ```
+> 服务端以 `xiaobai` 运行、属于 `xiaobai` 组，所以 775 + 该属主既能让 nginx 写，
+> 也能让清理任务删。
+
 
 ```ini
 [record]
