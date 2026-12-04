@@ -686,9 +686,28 @@ void VideoPlayer::stop(bool isWait)
     m_videoState.quit = 1;
     if( isWait ) //阻塞标志
     {
-        while(!m_videoState.readThreadFinished )//等待读取线程退出
+        // 先等业务循环自己退出（quit 标志能打断阻塞中的网络读）
+        int guardMs = 0;
+        while(!m_videoState.readThreadFinished && guardMs < 5000)
         {
             SDL_Delay(10);
+            guardMs += 10;
+        }
+        if (!m_videoState.readThreadFinished)
+            qWarning("[player] 读取循环 5 秒内未退出，继续等待线程结束");
+
+        // 再等 QThread 真正结束。
+        // readThreadFinished 置位到 run() 返回之间还有几毫秒，
+        // 这期间 delete 掉 QThread 会触发 Qt 的
+        // "QThread: Destroyed while thread is still running" 并直接 abort。
+        if (QThread::currentThread() != this && isRunning())
+        {
+            if (!wait(3000))
+            {
+                qWarning("[player] 线程 3 秒内仍未结束，强制终止");
+                terminate();
+                wait(500);
+            }
         }
     }
     //关闭SDL 音频设备

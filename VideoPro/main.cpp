@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QStringList>
+#include <QPointer>
 #include <QTimer>
 
 #include <iostream>
@@ -135,6 +136,7 @@ int main(int argc, char *argv[])
                               || arg1 == QStringLiteral("--live-watch")
                               || arg1 == QStringLiteral("--go-live")
                               || arg1 == QStringLiteral("--ws-auth-fail")
+                              || arg1 == QStringLiteral("--play-close")
                               || arg1 == QStringLiteral("--try-login")
                               || arg1 == QStringLiteral("--live"));
 
@@ -450,6 +452,31 @@ int main(int argc, char *argv[])
     }
 
     // 调试用：--play <url> <png> 用播放器打开地址，缓冲 4 秒后截图
+    // 调试用：--play-close <url> <png> <秒> 播放一段时间后关窗，验证不会崩
+    if (arg1 == QStringLiteral("--play-close"))
+    {
+        auto *dialog = new Dialog();
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->playMedia(arg2, QStringLiteral("关窗测试"));
+        dialog->show();
+        int sec = args.value(4).toInt();
+        if (sec <= 0)
+            sec = 6;
+        // 注意：dialog 设了 WA_DeleteOnClose，关窗即销毁，
+        // 之后任何访问都是野指针，所以截图必须在关窗之前拍。
+        QPointer<Dialog> guard(dialog);
+        QTimer::singleShot((sec - 1) * 1000, [guard, arg3]() {
+            if (guard && !arg3.isEmpty())
+                guard->grab().save(arg3);
+        });
+        QTimer::singleShot(sec * 1000, [guard]() {
+            if (guard)
+                guard->close();
+        });
+        QTimer::singleShot((sec + 2) * 1000, []() { qApp->quit(); });
+        return a.exec();
+    }
+
     if (arg1 == QStringLiteral("--play"))
     {
         auto *dialog = new Dialog();

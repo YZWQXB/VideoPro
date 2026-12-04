@@ -55,8 +55,15 @@ Dialog::Dialog(QWidget *parent)
 
 Dialog::~Dialog()
 {
+    // 先停播放线程再删 UI：VideoPlayer 是 QThread，
+    // 线程还在跑就 delete 会让 Qt 直接 abort（程序异常结束）。
+    if (m_player != nullptr)
+    {
+        m_player->stop(true);
+        delete m_player;
+        m_player = nullptr;
+    }
     delete ui;
-    delete m_player;
 }
 
 //每次打开都按固定的画面尺寸 1460x817(约 16:9) 确定窗口大小
@@ -160,7 +167,11 @@ void Dialog::keyPressEvent(QKeyEvent *event)
 void Dialog::closeEvent(QCloseEvent *event)
 {
     if (m_player != nullptr)
+    {
         emit SIG_closed(int(m_player->getCurrentTime() / 1000000));
+        // 关窗就停线程，别让它在后台继续解码（析构前也可能还有几帧要收尾）
+        m_player->stop(true);
+    }
     QDialog::closeEvent(event);
 }
 
