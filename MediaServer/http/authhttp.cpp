@@ -5,6 +5,7 @@
 
 #include "../db/db.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QHostAddress>
 #include <QTimer>
@@ -119,7 +120,7 @@ void AuthHttp::handleSocket(QTcpSocket *socket)
 
             QSqlQuery ticket(Db::instance().database());
             ticket.prepare(QStringLiteral(
-                               "SELECT uid, push_token, expire_at > NOW() AS alive, used "
+                               "SELECT uid, push_token, expire_at > NOW() AS alive, used, last_publish_at "
                                "FROM push_ticket WHERE stream_name = ?"));
             ticket.addBindValue(streamName);
 
@@ -134,13 +135,8 @@ void AuthHttp::handleSocket(QTcpSocket *socket)
             const QString storedToken = ticket.value(1).toString();
             const bool alive = ticket.value(2).toInt() != 0;
             const bool used = ticket.value(3).toInt() != 0;
+            const QDateTime lastPublish = ticket.value(4).toDateTime();
 
-            if (used)
-            {
-                qWarning("[authhttp] publish denied (ticket already used): %s", qPrintable(streamName));
-                writeAndClose(socket, 403, "Forbidden");
-                return;
-            }
             if (!alive)
             {
                 qWarning("[authhttp] publish denied (ticket expired): %s", qPrintable(streamName));
@@ -154,17 +150,55 @@ void AuthHttp::handleSocket(QTcpSocket *socket)
                 return;
             }
 
-            // 原子占位：并发两次 on_publish 时只有一条能成功
-            QSqlQuery mark(Db::instance().database());
-            mark.prepare(QStringLiteral(
-                             "UPDATE push_ticket SET used = 1, used_at = NOW() "
-                             "WHERE stream_name = ? AND used = 0"));
-            mark.addBindValue(streamName);
-            if (!mark.exec() || mark.numRowsAffected() != 1)
+            // 同流名已有推流在进行时，第二路一律拒绝（防止抢占同一房间）
+            if (LiveRegistry::instance().contains(name))
             {
-                qWarning("[authhttp] publish denied (race/used): %s", qPrintable(streamName));
+                // 具体原因看日志；对外统一 403，nginx 只关心是不是 2xx
+                qWarning("[authhttp] publish denied (stream already publishing): %s",
+                         qPrintable(streamName));
                 writeAndClose(socket, 403, "Forbidden");
                 return;
+            }
+
+            if (used)
+            {
+                // 断流重连：凭证已用过，但仍在宽限期内则允许恢复
+                const int graceMinutes = Db::instance()
+                        .configValue(QStringLiteral("live/reconnectGraceMinutes"), 5).toInt();
+                const bool inGrace = lastPublish.isValid()
+                        && graceMinutes > 0
+                        && lastPublish.secsTo(QDateTime::currentDateTime()) <= graceMinutes * 60;
+
+                if (!inGrace)
+                {
+                    qWarning("[authhttp] publish denied (ticket used, grace expired): %s",
+                             qPrintable(streamName));
+                    writeAndClose(socket, 403, "Forbidden");
+                    return;
+                }
+
+                QSqlQuery touch(Db::instance().database());
+                touch.prepare(QStringLiteral(
+                                  "UPDATE push_ticket SET last_publish_at = NOW() "
+                                  "WHERE stream_name = ?"));
+                touch.addBindValue(streamName);
+                touch.exec();
+                qInfo("[authhttp] publish resumed within grace: %s", qPrintable(streamName));
+            }
+            else
+            {
+                // 首次使用：原子占位，并发两次 on_publish 只有一条能成功
+                QSqlQuery mark(Db::instance().database());
+                mark.prepare(QStringLiteral(
+                                 "UPDATE push_ticket SET used = 1, used_at = NOW(), "
+                                 "last_publish_at = NOW() WHERE stream_name = ? AND used = 0"));
+                mark.addBindValue(streamName);
+                if (!mark.exec() || mark.numRowsAffected() != 1)
+                {
+                    qWarning("[authhttp] publish denied (race/used): %s", qPrintable(streamName));
+                    writeAndClose(socket, 403, "Forbidden");
+                    return;
+                }
             }
 
             qInfo("[authhttp] publish allowed uid=%lld stream=%s",

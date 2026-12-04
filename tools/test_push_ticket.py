@@ -134,6 +134,51 @@ def test_on_publish_rejects_wrong_token():
     print("✓ token 与流名不匹配被拒（403）")
 
 
+def test_on_publish_rejects_second_publisher():
+    """同一流名已有推流在进行时，第二路必须被拒（防止抢占）"""
+    s, r = login()
+    s.close()
+    assert publish(r["pushStream"], r["pushToken"]) == 200, "首路应放行"
+    try:
+        code = publish(r["pushStream"], r["pushToken"])
+        assert code == 403, "第二路推流应 403，实际 %s" % code
+        print("✓ 同流名第二路被拒（403）")
+    finally:
+        urllib.request.urlopen(
+            "%s/unpublish?name=%s__%s&app=live&addr=127.0.0.1"
+            % (AUTH_HTTP, r["pushStream"], r["pushToken"]), timeout=5)
+
+
+def test_grace_reconnect_allowed():
+    """断流后在宽限期内用同一张票重连，应当放行（否则直播无法恢复）"""
+    s, r = login()
+    s.close()
+    assert publish(r["pushStream"], r["pushToken"]) == 200
+    # 模拟推流中断：nginx 会发 unpublish
+    urllib.request.urlopen(
+        "%s/unpublish?name=%s__%s&app=live&addr=127.0.0.1"
+        % (AUTH_HTTP, r["pushStream"], r["pushToken"]), timeout=5)
+    # 立刻重连（宽限期 5 分钟内）
+    code = publish(r["pushStream"], r["pushToken"])
+    assert code == 200, "宽限期内重连应放行，实际 %s" % code
+    print("✓ 宽限期内重连放行（200）")
+
+
+def test_grace_expired_rejected():
+    """超过宽限期（把 last_publish_at 改到 6 分钟前）就要拒绝"""
+    s, r = login()
+    s.close()
+    assert publish(r["pushStream"], r["pushToken"]) == 200
+    urllib.request.urlopen(
+        "%s/unpublish?name=%s__%s&app=live&addr=127.0.0.1"
+        % (AUTH_HTTP, r["pushStream"], r["pushToken"]), timeout=5)
+    _mysql("UPDATE push_ticket SET last_publish_at = NOW() - INTERVAL 6 MINUTE "
+           "WHERE stream_name='%s'" % r["pushStream"])
+    code = publish(r["pushStream"], r["pushToken"])
+    assert code == 403, "超出宽限期应 403，实际 %s" % code
+    print("✓ 超出宽限期被拒（403）")
+
+
 def test_on_publish_rejects_reuse():
     s, r = login()
     s.close()
@@ -167,7 +212,8 @@ if __name__ == "__main__":
     failed = 0
     cases = [test_login_issues_ticket, test_refresh_ticket, test_on_publish_accepts_valid,
              test_on_publish_rejects_unknown_stream, test_on_publish_rejects_wrong_token,
-             test_on_publish_rejects_reuse, test_on_publish_rejects_expired]
+             test_on_publish_rejects_second_publisher, test_grace_reconnect_allowed,
+             test_grace_expired_rejected, test_on_publish_rejects_expired]
     for fn in cases:
         try:
             print("\n== %s ==" % fn.__name__)

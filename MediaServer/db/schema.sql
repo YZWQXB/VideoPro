@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS push_ticket (
   expire_at   DATETIME    NOT NULL,
   used        TINYINT     NOT NULL DEFAULT 0, -- 0 未使用 1 已使用
   used_at     DATETIME    NULL,
+  last_publish_at DATETIME NULL,             -- 最近一次推流成功时间，用于断流重连宽限期
   created_at  DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_stream (stream_name),
   KEY idx_uid (uid),
