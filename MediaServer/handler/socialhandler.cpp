@@ -1,4 +1,5 @@
 #include "socialhandler.h"
+#include "urlhelper.h"
 
 #include "../core/clientsession.h"
 #include "../core/router.h"
@@ -36,7 +37,7 @@ QJsonObject itemOf(const QSqlQuery &query, int extraColumn)
     QJsonObject item;
     item.insert(QStringLiteral("id"), static_cast<double>(query.value(0).toLongLong()));
     item.insert(QStringLiteral("title"), query.value(1).toString());
-    item.insert(QStringLiteral("cover"), withBase(query.value(2).toString()));
+    item.insert(QStringLiteral("cover"), coverUrl(query.value(2).toString()));
     item.insert(QStringLiteral("duration"), query.value(3).toInt());
     item.insert(QStringLiteral("hlsUrl"), withBase(query.value(4).toString()));
     item.insert(QStringLiteral("views"), query.value(5).toInt());

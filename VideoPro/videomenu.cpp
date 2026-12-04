@@ -169,6 +169,13 @@ VideoMenu::VideoMenu(QWidget *parent) :
         startHoverPreview(index);
     });
 
+    // 收藏页同样支持悬停预览（卡片/缩略图本来就和首页共用 VideoCardDelegate）
+    ui->lv_fav->setMouseTracking(true);
+    ui->lv_fav->viewport()->installEventFilter(this);
+    connect(ui->lv_fav, &QListView::entered, this, [this](const QModelIndex &index) {
+        startHoverPreview(index);
+    });
+
     // ---- 本地媒体库 ----
     qRegisterMetaType<LocalVideo>("LocalVideo");   // 扫描线程跨线程发信号必须注册
     m_library = new LocalLibrary(this);
@@ -286,7 +293,8 @@ void VideoMenu::fitCover(QLabel *cover)
 bool VideoMenu::eventFilter(QObject *watched, QEvent *event)
 {
     // 鼠标移出列表：停掉所有预览，卡片自动退回缩略图
-    if (watched == ui->lv_home->viewport() && event->type() == QEvent::Leave)
+    if ((watched == ui->lv_home->viewport() || watched == ui->lv_fav->viewport())
+            && event->type() == QEvent::Leave)
     {
         stopHoverPreview();
         return QDialog::eventFilter(watched, event);
@@ -301,6 +309,8 @@ bool VideoMenu::eventFilter(QObject *watched, QEvent *event)
         // 列表宽度变了要重算列数与卡片高度，否则卡片会挤在一起或留大片空白
         if (watched == ui->lv_home)
             relayoutCards(ui->lv_home, m_homeDelegate, 2, 4);
+        else if (watched == ui->lv_fav)
+            relayoutCards(ui->lv_fav, m_favDelegate, 2, 4, false);
     }
     return QDialog::eventFilter(watched, event);
 }
@@ -1829,7 +1839,13 @@ void VideoMenu::startHoverPreview(const QModelIndex &index)
 {
     if (!index.isValid())
         return;
-    if (index.row() == m_hoverRow)
+
+    // index 自带模型：首页和收藏页共用这一套预览逻辑，不能写死 m_homeModel
+    auto *model = const_cast<QStandardItemModel *>(
+                qobject_cast<const QStandardItemModel *>(index.model()));
+    if (model == nullptr)
+        return;
+    if (index.row() == m_hoverRow && model == m_hoverModel)
         return;
 
     const QString url = index.data(VideoCardDelegate::RoleHlsUrl).toString();
@@ -1848,13 +1864,15 @@ void VideoMenu::startHoverPreview(const QModelIndex &index)
     auto *player = new PreviewPlayer(this);
     m_previews.insert(row, player);
     m_hoverRow = row;
+    m_hoverModel = model;
 
-    if (QStandardItem *item = m_homeModel->item(row))
+    if (QStandardItem *item = model->item(row))
         item->setData(true, VideoCardDelegate::RolePlaying);
 
     // 每个 card 各连各的信号：即使同时 hover 多张，画面也只回填到自己的行
-    connect(player, &PreviewPlayer::frameReady, this, [this, row](const QImage &frame) {
-        QStandardItem *item = m_homeModel->item(row);
+    connect(player, &PreviewPlayer::frameReady, this,
+            [this, row, model](const QImage &frame) {
+        QStandardItem *item = model->item(row);
         if (item == nullptr)
             return;
         item->setData(QPixmap::fromImage(frame), VideoCardDelegate::RolePreview);
@@ -1867,9 +1885,9 @@ void VideoMenu::startHoverPreview(const QModelIndex &index)
 
 void VideoMenu::stopHoverPreview()
 {
-    if (m_hoverRow >= 0 && m_homeModel != nullptr)
+    if (m_hoverRow >= 0 && m_hoverModel != nullptr)
     {
-        if (QStandardItem *item = m_homeModel->item(m_hoverRow))
+        if (QStandardItem *item = m_hoverModel->item(m_hoverRow))
         {
             // 关掉播放标记，delegate 下一帧就退回缩略图
             item->setData(false, VideoCardDelegate::RolePlaying);
@@ -1877,6 +1895,7 @@ void VideoMenu::stopHoverPreview()
         }
     }
     m_hoverRow = -1;
+    m_hoverModel = nullptr;
 
     const QList<PreviewPlayer *> players = m_previews.values();
     m_previews.clear();

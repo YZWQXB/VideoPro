@@ -41,6 +41,7 @@ SOURCES += \
     http/livepushserver.cpp \
     handler/authhandler.cpp \
     handler/socialhandler.cpp \
+    handler/urlhelper.cpp \
     handler/uploadhandler.cpp \
     handler/videohandler.cpp \
     service/crypto.cpp \
@@ -59,6 +60,7 @@ HEADERS += \
     handler/authhandler.h \
     handler/categories.h \
     handler/socialhandler.h \
+    handler/urlhelper.h \
     handler/uploadhandler.h \
     handler/videohandler.h \
     service/crypto.h \

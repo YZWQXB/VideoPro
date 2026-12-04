@@ -1,4 +1,5 @@
 #include "videohandler.h"
+#include "urlhelper.h"
 
 #include "../core/clientsession.h"
 #include "../core/router.h"
@@ -27,53 +28,15 @@ QString mediaRoot()
                                       QStringLiteral("/var/media")).toString();
 }
 
-/// 库里只存相对路径（/hls/...），对外一律拼上配置里的 publicBase
-QString withBase(const QString &path)
-{
-    if (path.isEmpty())
-        return QString();
-    if (path.startsWith(QStringLiteral("http"), Qt::CaseInsensitive))
-        return path;    // 兼容早期直接写绝对地址的数据
-
-    QString base = Db::instance()
-            .configValue(QStringLiteral("media/publicBase"), QString())
-            .toString();
-    while (base.endsWith(QLatin1Char('/')))
-        base.chop(1);
-    return base + path;
-}
-
-/// 封面/缩略图单独一个 base：Qt 5.12(Windows) 没带 OpenSSL，走不了 https。
-/// 视频流仍用 publicBase(https)，那边由 FFmpeg 处理（自带 TLS）。
-QString coverBase()
-{
-    QString base = Db::instance()
-            .configValue(QStringLiteral("media/coverBase"), QString())
-            .toString();
-    if (base.isEmpty())
-        return QString();
-    while (base.endsWith(QLatin1Char('/')))
-        base.chop(1);
-    return base;
-}
-
-QString coverUrlOf(const QString &path)
-{
-    if (path.isEmpty())
-        return QString();
-    const QString base = coverBase();
-    return base.isEmpty() ? withBase(path) : base + path;
-}
-
 QJsonObject itemFromQuery(const QSqlQuery &query)
 {
     QJsonObject item;
     item.insert(QStringLiteral("id"), static_cast<double>(query.value(0).toLongLong()));
     item.insert(QStringLiteral("title"), query.value(1).toString());
-    item.insert(QStringLiteral("cover"), coverUrlOf(query.value(2).toString()));
+    item.insert(QStringLiteral("cover"), coverUrl(query.value(2).toString()));
     item.insert(QStringLiteral("category"), query.value(3).toString());
     item.insert(QStringLiteral("duration"), query.value(4).toInt());
-    item.insert(QStringLiteral("hlsUrl"), withBase(query.value(5).toString()));
+    item.insert(QStringLiteral("hlsUrl"), mediaUrl(query.value(5).toString()));
     item.insert(QStringLiteral("views"), query.value(6).toInt());
     item.insert(QStringLiteral("author"), query.value(7).toString());
     item.insert(QStringLiteral("createdAt"), query.value(8).toDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
@@ -91,7 +54,7 @@ QJsonObject itemFromQuery(const QSqlQuery &query)
         if (!fileName.isEmpty())
         {
             item.insert(QStringLiteral("downloadUrl"),
-                        withBase(QStringLiteral("/media/%1/%2")
+                        mediaUrl(QStringLiteral("/media/%1/%2")
                                  .arg(query.value(3).toString(), fileName)));
         }
     }
@@ -212,7 +175,7 @@ void videohandler::handleVideoList(const vp::Frame &frame, ClientSession *sessio
             item.insert(QStringLiteral("cover"), QString());
             item.insert(QStringLiteral("category"), category);
             item.insert(QStringLiteral("duration"), 0);
-            item.insert(QStringLiteral("hlsUrl"), withBase(categories::hlsUrl(category, vid)));
+            item.insert(QStringLiteral("hlsUrl"), mediaUrl(categories::hlsUrl(category, vid)));
             item.insert(QStringLiteral("views"), 0);
             item.insert(QStringLiteral("author"), QString());
             item.insert(QStringLiteral("createdAt"), QString());

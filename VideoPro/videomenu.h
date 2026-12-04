@@ -214,6 +214,7 @@ private:
     // ---- 悬停预览 ----
     QHash<int, PreviewPlayer *> m_previews; // 行号 → 独立播放器（每张卡片互不影响）
     int                  m_hoverRow;        // 当前悬停行，-1 表示没有
+    QStandardItemModel  *m_hoverModel = nullptr; // 当前悬停行所属的模型（首页/收藏共用预览）
 };
 
 #endif // VIDEOMENU_H
