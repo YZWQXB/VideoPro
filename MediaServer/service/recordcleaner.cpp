@@ -21,19 +21,22 @@ RecordCleanResult cleanupRecordings(const QString &dir, int keepDays, bool dryRu
     const int days = qMax(1, keepDays);
     const QDateTime deadline = QDateTime::currentDateTime().addDays(-days);
 
+    // 先收集再删除：边遍历边删会让 QDirIterator 跳过相邻项
+    QList<QFileInfo> expired;
     QDirIterator it(dir, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext())
     {
-        const QString path = it.next();
-        const QFileInfo info(path);
+        const QFileInfo info(it.next());
         ++result.scanned;
-
-        if (info.lastModified() >= deadline)
-        {
+        if (info.lastModified() < deadline)
+            expired.append(info);
+        else
             ++result.kept;
-            continue;
-        }
+    }
 
+    for (const QFileInfo &info : expired)
+    {
+        const QString path = info.absoluteFilePath();
         const qint64 size = info.size();
         if (dryRun)
         {

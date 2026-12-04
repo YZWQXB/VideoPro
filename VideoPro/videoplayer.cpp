@@ -273,7 +273,11 @@ void VideoPlayer::  run()
     //    uint8_t * out_buffer;//存储转化为 RGB 格式数据的缓冲区
     //    struct SwsContext *img_convert_ctx;//YUV 转 RGB 的结构
 
+    // 注意：清零会把 stop() 刚置位的 quit 一起抹掉（开播瞬间关窗就会丢停止信号，
+    // 线程再也退不出来，只能在析构里 terminate）。所以先存后恢复。
+    const int pendingQuit = m_videoState.quit;
     memset ( &m_videoState , 0 , sizeof(VideoState) );
+    m_videoState.quit = pendingQuit;
     m_videoState.volume = m_volume;
 
     //使用这个函数完成编码器和解码器的初始化，只有初始化了编码器和解码器才能正常使用，否则会在

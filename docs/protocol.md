@@ -120,7 +120,7 @@
 服务端用 QtWebSockets（`QWebSocketServer`）；早前为规避离线环境手写过一版 RFC6455 子集，
 已通过标准库交叉验证后替换为标准模块，代码量从约 300 行降到约 110 行。
 
-- 地址：`ws://<host>:8082/ws/live?token=<token>`（token 用于区分连接，不做鉴权校验）
+- 地址：`ws://<host>:8082/ws/live?token=<token>`（握手期查 `session_token` 校验，失败以 1008 关闭）
 - 帧格式：文本帧，内容为 JSON
 
 | 事件 | 时机 | 字段 |

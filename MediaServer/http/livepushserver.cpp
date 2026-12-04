@@ -125,9 +125,15 @@ void LivePushServer::broadcast(const QJsonObject &event)
     const QString json = QString::fromUtf8(
                 QJsonDocument(event).toJson(QJsonDocument::Compact));
 
+    // 遍历副本：sendTextMessage 可能同步触发 disconnected，
+    // 那个回调会从 m_clients 里 removeAll 并 deleteLater，直接迭代会踩空。
+    const QList<QWebSocket *> targets = m_clients;
+
     int sent = 0;
-    for (QWebSocket *client : m_clients)
+    for (QWebSocket *client : targets)
     {
+        if (!m_clients.contains(client))
+            continue;
         if (client->state() != QAbstractSocket::ConnectedState)
             continue;
         client->sendTextMessage(json);
