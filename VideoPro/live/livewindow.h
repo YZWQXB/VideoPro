@@ -55,10 +55,6 @@ private slots:
     void on_pb_start_clicked();   // 开始
     /// 推流写入看门狗（静默断网时靠它发现链路已断）
     void checkStreamAlive();
-    /// 安排一次重连尝试（带退避；线程没停住会自行重排）
-    void scheduleReconnect(int delayMs);
-    /// 真正执行一次重连尝试（由 m_reconnectTimer 触发）
-    void attemptReconnect();
     /// 断流后自动重连（换新凭证再推），最多 3 次
     void onStreamError(const QString &msg);
     void on_pb_end_clicked();     // 结束
@@ -105,9 +101,8 @@ private:
     QString m_stateText;               // 状态文字(显示在窗口标题上)
     int m_deviceIndex;                 // 当前摄像头序号
     bool m_living;
-    QTimer *m_reconnectTimer = nullptr;  ///< 重连重试定时器（单次）
-    QString m_currentPushUrl;          ///< 本次推流实际使用的地址（重连复用）
-    bool m_pendingReconnect = false;   ///< 已请求新凭证，等回调后重推
+    bool m_pendingReconnect = false;
+    QElapsedTimer m_lastErrorAt;       ///< 上一次处理推流错误的时刻（1 秒防抖）   ///< 已请求新凭证，等回调后重推
     int  m_reconnectAttempts = 0;      ///< 本次直播的自动重连次数（上限 3）
     bool m_hasAudioDevice;             // 是否存在可用的录音设备
 };

@@ -135,10 +135,6 @@ LiveWindow::LiveWindow(QWidget *parent)
     // ---- 推流线程的回调 ----
     connect(m_pusher, SIGNAL(SIG_recordStarted(QString)),
             this, SLOT(slot_recordStarted(QString)));
-    m_reconnectTimer = new QTimer(this);
-    m_reconnectTimer->setSingleShot(true);
-    connect(m_reconnectTimer, &QTimer::timeout, this, &LiveWindow::attemptReconnect);
-
     connect(&m_durationTimer, &QTimer::timeout, this, [this]() { checkStreamAlive(); });
 
     // 注意：m_pusher 这个 QThread 对象本身住在 GUI 线程，信号却是工作线程发的，
@@ -146,7 +142,8 @@ LiveWindow::LiveWindow(QWidget *parent)
     // 直接在推流线程里执行（里面创建/启动的 QTimer 不会有事件循环，永远不触发）。
     // 所以必须显式指定 QueuedConnection。
     connect(m_pusher, &SaveVideoFileThread::SIG_recordStarted, this,
-            [this](const QString &) { m_reconnectAttempts = 0; }, Qt::QueuedConnection);
+            [this](const QString &) { m_reconnectAttempts = 0; m_lastErrorAt.invalidate(); },
+            Qt::QueuedConnection);
     connect(m_pusher, &SaveVideoFileThread::SIG_recordError, this,
             [this](const QString &msg) { onStreamError(msg); }, Qt::QueuedConnection);
 
@@ -480,8 +477,6 @@ void LiveWindow::on_pb_start_clicked()
 // 采集/麦克风的生命周期由调用方管理。
 void LiveWindow::startPushWithUrl(const QString &url)
 {
-    m_currentPushUrl = url;      // 重连要用它，不能依赖输入框当前内容
-
     STRU_AV_FORMAT format;
     format.fileName = url;
     const QSize size = m_capture->frameSize();
@@ -505,69 +500,37 @@ void LiveWindow::startPushWithUrl(const QString &url)
 // 推流写失败：换一张凭证后自动重推（一次性凭证用掉即失效，不能拿旧地址重连）
 void LiveWindow::checkStreamAlive()
 {
-    if (!m_living || m_pendingReconnect)
+    if (!m_living)
         return;
     // 8 秒没有任何成功写入就认为链路已断（静默断网时写调用可能一直不返回）
-    if (m_pusher->msSinceLastWrite() > 8000)
+    if (m_pusher->isRunning() && m_pusher->msSinceLastWrite() > 8000)
         onStreamError(QStringLiteral("链路超时无数据"));
 }
 
 void LiveWindow::onStreamError(const QString &msg)
 {
-    if (!m_living || m_pendingReconnect)
+    if (!m_living)
         return;
 
-    if (m_reconnectAttempts >= 3)
-    {
-        setStatus(QStringLiteral("推流中断：%1").arg(msg));
+    // 防抖：一次断流会连着报好几个错误
+    if (m_lastErrorAt.isValid() && m_lastErrorAt.elapsed() < 1500)
         return;
-    }
+    m_lastErrorAt.restart();
 
-    ++m_reconnectAttempts;
-    qInfo("[live] 推流中断(%s)，请求新凭证重连（第 %d 次）",
-          qPrintable(msg), m_reconnectAttempts);
-    setStatus(QStringLiteral("连接中断，正在重连(%1/3) ...").arg(m_reconnectAttempts));
-    m_pendingReconnect = true;
+    qWarning("[live] 推流中断：%s，停止直播", qPrintable(msg));
 
-    // 退避：网络抖动时立刻重试只会把三次机会瞬间烧完（3s/6s/9s）
-    scheduleReconnect(3000 * m_reconnectAttempts);
+    // 停止推流并回到"未开播"状态：
+    // 与其自动重连（重连链在当前线程模型下不可靠），不如让用户看到明确状态再手动重开。
+    m_pusher->slot_closeRecord();
+    m_capture->setPictureInPicture(false);
+    closeAudio();
+
+    m_living = false;
+    m_durationTimer.stop();
+    updateUiState();
+    setStatus(QStringLiteral("推流已中断：%1").arg(msg));
 }
 
-void LiveWindow::scheduleReconnect(int delayMs)
-{
-    if (m_reconnectTimer == nullptr)
-        return;   // 构造时必建；为空说明调用时机不对
-    m_reconnectTimer->start(delayMs);
-}
-
-void LiveWindow::attemptReconnect()
-{
-    qInfo("[live] 重连尝试开始 living=%d pending=%d running=%d",
-          int(m_living), int(m_pendingReconnect), int(m_pusher->isRunning()));
-    if (!m_living || !m_pendingReconnect)
-        return;
-
-    // 先确保上一路推流线程真的停了；停不住就再等一轮，
-    // 否则 slot_setInfo 会因为 isRunning() 直接返回，重连静默失效。
-    if (!m_pusher->slot_closeRecord())
-    {
-        scheduleReconnect(1500);
-        return;
-    }
-
-    // 用原地址直接重推：服务端 on_publish 对"已使用但仍在宽限期内"的凭证放行
-    //（live/reconnectGraceMinutes），所以不需要换票，也不用重走登录。
-    if (m_currentPushUrl.isEmpty())
-    {
-        setStatus(QStringLiteral("推流中断：地址为空，无法重连"));
-        m_pendingReconnect = false;
-        return;
-    }
-
-    m_pendingReconnect = false;
-    qInfo("[live] 用原地址重推（第 %d 次尝试）", m_reconnectAttempts);
-    startPushWithUrl(m_currentPushUrl);
-}
 
 // ---------------------------------------------------------------------------
 // 结束直播
@@ -618,10 +581,6 @@ void LiveWindow::slot_recordFinished(QString url, qint64 frameCount)
     Q_UNUSED(url)
     Q_UNUSED(frameCount)
 
-    // 断流自动重连期间，线程结束是"预期内的收尾"：
-    // 这里若把 m_living 置 false，重连定时器会直接返回，重连就永远不触发。
-    if (m_pendingReconnect)
-        return;
 
     m_living = false;
     m_durationTimer.stop();
