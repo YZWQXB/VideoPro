@@ -3,6 +3,7 @@
 #include "dialog.h"
 #include "live/livewindow.h"
 #include "loadlogin.h"
+#include "net/livepushclient.h"
 #include "net/netclient.h"
 #include "net/thumbnailloader.h"
 #include "locallibrary.h"
@@ -32,6 +33,8 @@
 #include <QMimeData>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QFileInfo>
+#include <QUrl>
 #include <QTcpSocket>
 #include <QRegularExpression>
 #include <QFormLayout>
@@ -493,6 +496,8 @@ void VideoMenu::applyNav(int page, const QString &title)
         return;
 
     ui->st_content->setCurrentWidget(target);
+    if (m_liveTimer != nullptr && target != ui->page_live)
+        m_liveTimer->stop();          // 不在直播页就别轮询，省流量
     setWindowTitle(QStringLiteral("VideoPro - %1").arg(title));
 
     // 隐藏页的 viewport 宽度是 98 这种无效值，切过来后必须重排一次
@@ -517,6 +522,21 @@ void VideoMenu::applyNav(int page, const QString &title)
     {
         if (!NetClient::instance()->user().token.isEmpty())
             NetClient::instance()->fetchHistoryList(1, 50);
+    }
+    else if (page == 1)
+    {
+        // 直播广场：进页面立刻拉一次，之后每 5 秒刷新，及时反映开播/下播
+        if (m_liveTimer == nullptr)
+        {
+            m_liveTimer = new QTimer(this);
+            m_liveTimer->setInterval(60000);   // 只是兜底：正常情况下靠 WebSocket 推送
+            connect(m_liveTimer, &QTimer::timeout, this, [this]() {
+                if (ui->st_content->currentWidget() == ui->page_live)
+                    NetClient::instance()->fetchLiveList();
+            });
+        }
+        NetClient::instance()->fetchLiveList();
+        m_liveTimer->start();
     }
     else if (page == 7)
     {
@@ -580,7 +600,16 @@ void VideoMenu::enqueueUpload(const QStringList &paths)
 
 void VideoMenu::onStartLiveStudio()
 {
-    // 直播工作室按需创建、关闭即销毁（WA_DeleteOnClose），避免重复实例同时抢摄像头
+    // 每次开播都要换新凭证：上一场的 used=1，复用会被 on_publish 拒绝。
+    // 刷新是异步的，所以先记下"待开窗"，等 pushTicketRefreshed 回来再建窗口，
+    // 否则窗口会拿到上一场那个已经作废的地址。
+    m_pendingLiveStudio = true;
+    NetClient::instance()->refreshPushTicket();
+}
+
+void VideoMenu::openLiveStudio(const QString &pushUrl)
+{
+    // 直播工作室按需创建、关闭即销毁（WA_DeleteOnClose），避免重复实例抢摄像头
     if (m_liveWindow == nullptr)
     {
         m_liveWindow = new LiveWindow(nullptr);
@@ -594,12 +623,10 @@ void VideoMenu::onStartLiveStudio()
             m_liveWindow = nullptr;
             ui->lb_streamStatus->setText(QStringLiteral("未推流"));
         });
-
-        syncLiveUrlWithAccount();
-        const QString url = ui->le_rtmpUrl->text().trimmed();
-        if (!url.isEmpty())
-            m_liveWindow->setStreamUrl(url);
     }
+
+    if (!pushUrl.isEmpty())
+        m_liveWindow->setStreamUrl(pushUrl);
 
     m_liveWindow->show();
     m_liveWindow->raise();
@@ -809,9 +836,62 @@ void VideoMenu::setupCardViews()
     connect(NetClient::instance(), &NetClient::socialListReceived, this, &VideoMenu::onSocialList);
     // 登录成功后：刷新账号状态 + 把推流地址换成这个账号的（之前这两条连接丢了，
     // 表现为"明明登录了，设置页还显示未登录、地址也还是上一个账号的"）
+    // 直播状态推送：登录后连上 /ws/live，开播、下播、人数变化都由服务端主动推
+    m_livePush = new LivePushClient(this);
+    connect(NetClient::instance(), &NetClient::pushTicketRefreshed, this,
+            [this](const vp::UserInfo &user) {
+                syncLiveUrlWithAccount(true);
+                if (m_pendingLiveStudio && !user.pushUrl.isEmpty())
+                {
+                    m_pendingLiveStudio = false;
+                    openLiveStudio(user.pushUrl);
+                }
+                else if (m_liveWindow != nullptr && !user.pushUrl.isEmpty())
+                {
+                    m_liveWindow->setStreamUrl(user.pushUrl);
+                }
+                ui->le_rtmpUrl->setToolTip(QStringLiteral("凭证到期：%1").arg(user.pushExpireAt));
+            });
+
+    connect(m_livePush, &LivePushClient::snapshotReceived, this, &VideoMenu::applyLiveSnapshot);
+    connect(m_livePush, &LivePushClient::roomStarted, this, [this](const QJsonObject &room) {
+        upsertLiveCard(room, true);
+    });
+    connect(m_livePush, &LivePushClient::roomStopped, this, &VideoMenu::removeLiveCard);
+    connect(m_livePush, &LivePushClient::viewersChanged, this, [this](const QString &name, int viewers) {
+        const QString suffix = name + QStringLiteral(".m3u8");
+        for (int row = 0; row < m_liveModel->rowCount(); ++row)
+        {
+            QStandardItem *item = m_liveModel->item(row);
+            if (item != nullptr && item->data(VideoCardDelegate::RoleHlsUrl).toString().endsWith(suffix))
+            {
+                item->setData(viewers, VideoCardDelegate::RoleViews);
+                if (ui->lv_live->viewport() != nullptr)
+                    ui->lv_live->viewport()->update();
+                break;
+            }
+        }
+    });
+    connect(m_livePush, &LivePushClient::authRejected, this, [this]() {
+        // token 失效：不再自动重连，提示用户重新登录
+        ui->lb_streamStatus->setText(QStringLiteral("登录已过期，直播推送已停止"));
+        showListHint(ui->lv_live, QStringLiteral("登录已过期，请重新登录后查看直播"), false);
+    });
+
+    connect(m_livePush, &LivePushClient::connectionChanged, this, [this](bool online) {
+        // 断线时把兜底轮询提上来，别让广场停在旧状态
+        if (m_liveTimer != nullptr)
+            m_liveTimer->setInterval(online ? 60000 : 10000);
+    });
+
     connect(NetClient::instance(), &NetClient::loginSucceeded, this, &VideoMenu::refreshAccountState);
     connect(NetClient::instance(), &NetClient::loginSucceeded,
-            this, [this](const vp::UserInfo &) { syncLiveUrlWithAccount(true); });
+            this, [this](const vp::UserInfo &user) {
+                syncLiveUrlWithAccount(true);
+                // 推送需要 token：连 ws://<服务器>:8082/ws/live
+                if (m_livePush != nullptr)
+                    m_livePush->connectToServer(NetClient::instance()->host(), 8082, user.token);
+            });
 
     m_homeHint = makeListHint(ui->lv_home);
 
@@ -1071,6 +1151,19 @@ void VideoMenu::onCardActivated(const QModelIndex &index)
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->playMedia(url, index.data(VideoCardDelegate::RoleTitle).toString());
     dialog->show();
+
+    // 直播间：进房上报人数，关窗退房；结束后列表立即刷新，卡片随之消失
+    if (index.data(VideoCardDelegate::RoleLive).toBool())
+    {
+        const QString streamName = QFileInfo(QUrl(url).path()).completeBaseName();
+        NetClient::instance()->liveJoin(streamName);
+        connect(dialog, &QObject::destroyed, this, [this, streamName]() {
+            NetClient::instance()->liveLeave(streamName);
+            if (ui->st_content->currentWidget() == ui->page_live)
+                QTimer::singleShot(300, this, [this]() { NetClient::instance()->fetchLiveList(); });
+        });
+        return;      // 直播没有 vid，不走"播放计数/观看历史"那套
+    }
 
     const qint64 vid = index.data(VideoCardDelegate::RoleVid).toLongLong();
     if (vid > 0)
@@ -1561,6 +1654,8 @@ void VideoMenu::onLiveList(const vp::VideoList &items)
         item->setData(video.title, VideoCardDelegate::RoleTitle);
         item->setData(video.author, VideoCardDelegate::RoleAuthor);
         item->setData(video.hlsUrl, VideoCardDelegate::RoleHlsUrl);
+        item->setData(video.views, VideoCardDelegate::RoleViews);      // 观看人数
+        item->setData(video.id, VideoCardDelegate::RoleOwnerUid);      // 主播 uid
         item->setData(true, VideoCardDelegate::RoleLive);
         m_liveModel->appendRow(item);
     }
@@ -2033,20 +2128,103 @@ void VideoMenu::onHistoryContextMenu(const QPoint &pos)
 
 void VideoMenu::syncLiveUrlWithAccount(bool force)
 {
-    const QString host = ui->le_serverIp->text().trimmed();
-    const qint64 uid = NetClient::instance()->user().uid;
-    const QString generated = QStringLiteral("rtmp://%1:1935/live/u%2_videopro-live-2026")
-            .arg(host).arg(uid > 0 ? uid : 0);
+    // 推流地址完全由服务端下发（rtmps://host:1936/live/<一次性流名>?token=xxx），
+    // 客户端不再拼任何密钥；凭证用掉后由 refreshPushTicket() 换新的。
+    const vp::UserInfo user = NetClient::instance()->user();
+    const QString issued = user.pushUrl;
 
     const QString current = ui->le_rtmpUrl->text().trimmed();
-    // 只改"自动生成"的地址；用户自己填过的地址（前缀或密钥不同）保持原样
-    static const QRegularExpression autoPattern(
-                QStringLiteral("^rtmp://[^/]+:1935/live/u\\d+_videopro-live-2026$"));
-    if (force || current.isEmpty() || autoPattern.match(current).hasMatch())
+    const bool isAuto = current.isEmpty()
+            || current.startsWith(QStringLiteral("rtmp://"))
+            || current.startsWith(QStringLiteral("rtmps://"));
+
+    if (!issued.isEmpty() && (force || isAuto))
     {
-        ui->le_rtmpUrl->setText(generated);
-        // 同步落盘：直播工作室启动时读的就是这个值，不存就会拿到旧地址
+        ui->le_rtmpUrl->setText(issued);
         QSettings settings(QStringLiteral("VideoPro"), QStringLiteral("client"));
-        settings.setValue(QStringLiteral("live/pushUrl"), generated);
+        settings.setValue(QStringLiteral("live/pushUrl"), issued);
+        settings.setValue(QStringLiteral("live/pushExpireAt"), user.pushExpireAt);
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// 直播推送：服务端主动推的事件落到这里
+// ---------------------------------------------------------------------------
+
+void VideoMenu::applyLiveSnapshot(const QJsonArray &rooms)
+{
+    m_liveModel->clear();
+    for (const QJsonValue &value : rooms)
+    {
+        const QJsonObject room = value.toObject();
+        auto *item = new QStandardItem;
+        item->setEditable(false);
+        item->setData(room.value(QStringLiteral("title")).toString(), VideoCardDelegate::RoleTitle);
+        item->setData(room.value(QStringLiteral("author")).toString(), VideoCardDelegate::RoleAuthor);
+        item->setData(room.value(QStringLiteral("hlsUrl")).toString(), VideoCardDelegate::RoleHlsUrl);
+        item->setData(room.value(QStringLiteral("viewers")).toInt(), VideoCardDelegate::RoleViews);
+        item->setData(static_cast<qint64>(room.value(QStringLiteral("uid")).toDouble()),
+                      VideoCardDelegate::RoleOwnerUid);
+        item->setData(true, VideoCardDelegate::RoleLive);
+        m_liveModel->appendRow(item);
+    }
+
+    relayoutCards(ui->lv_live, m_liveDelegate, 2, 4);
+    showListHint(ui->lv_live,
+                 QStringLiteral("当前没人直播，点右上角「我要开播」开始"),
+                 m_liveModel->rowCount() == 0);
+}
+
+void VideoMenu::upsertLiveCard(const QJsonObject &room, bool prepend)
+{
+    const QString hls = room.value(QStringLiteral("hlsUrl")).toString();
+    if (hls.isEmpty())
+        return;
+
+    for (int row = 0; row < m_liveModel->rowCount(); ++row)
+    {
+        QStandardItem *item = m_liveModel->item(row);
+        if (item != nullptr && item->data(VideoCardDelegate::RoleHlsUrl).toString() == hls)
+        {
+            item->setData(room.value(QStringLiteral("title")).toString(), VideoCardDelegate::RoleTitle);
+            item->setData(room.value(QStringLiteral("viewers")).toInt(), VideoCardDelegate::RoleViews);
+            return;
+        }
+    }
+
+    auto *item = new QStandardItem;
+    item->setEditable(false);
+    item->setData(room.value(QStringLiteral("title")).toString(), VideoCardDelegate::RoleTitle);
+    item->setData(room.value(QStringLiteral("author")).toString(), VideoCardDelegate::RoleAuthor);
+    item->setData(hls, VideoCardDelegate::RoleHlsUrl);
+    item->setData(room.value(QStringLiteral("viewers")).toInt(), VideoCardDelegate::RoleViews);
+    item->setData(static_cast<qint64>(room.value(QStringLiteral("uid")).toDouble()),
+                  VideoCardDelegate::RoleOwnerUid);
+    item->setData(true, VideoCardDelegate::RoleLive);
+
+    if (prepend)
+        m_liveModel->insertRow(0, item);
+    else
+        m_liveModel->appendRow(item);
+
+    relayoutCards(ui->lv_live, m_liveDelegate, 2, 4);
+    showListHint(ui->lv_live, QString(), false);
+}
+
+void VideoMenu::removeLiveCard(const QString &name)
+{
+    const QString suffix = name + QStringLiteral(".m3u8");
+    for (int row = 0; row < m_liveModel->rowCount(); ++row)
+    {
+        QStandardItem *item = m_liveModel->item(row);
+        if (item != nullptr && item->data(VideoCardDelegate::RoleHlsUrl).toString().endsWith(suffix))
+        {
+            m_liveModel->removeRow(row);
+            break;
+        }
+    }
+    showListHint(ui->lv_live,
+                 QStringLiteral("当前没人直播，点右上角「我要开播」开始"),
+                 m_liveModel->rowCount() == 0);
 }

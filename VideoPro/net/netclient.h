@@ -39,6 +39,9 @@ public:
     void clearSession();
 
     void login(const QString &phone, const QString &password);
+
+    /// 换一张一次性推流凭证（开播过一次后旧凭证已作废，再播前必须调用）
+    void refreshPushTicket();
     /// nick 为自定义用户名（2-16 字），注册时一并提交
     void registerAccount(const QString &phone, const QString &password,
                          const QString &nick = QString());
@@ -81,8 +84,14 @@ public:
     /// 直播房间列表
     void fetchLiveList();
 
+    /// 进入直播间（观看人数 +1）；name 是流名，可从 hlsUrl 取文件名
+    void liveJoin(const QString &name);
+    /// 离开直播间（观看人数 -1）
+    void liveLeave(const QString &name);
+
 signals:
     void loginSucceeded(const vp::UserInfo &user);
+    void pushTicketRefreshed(const vp::UserInfo &user);
     void loginFailed(int code, const QString &message);
     void registerSucceeded(qint64 uid);
     void registerFailed(int code, const QString &message);
@@ -106,6 +115,7 @@ signals:
     void socialListReceived(int kind, const vp::VideoList &items);
     void socialFailed(int code, const QString &message);
     void liveListReceived(const vp::VideoList &items);
+    void liveViewersChanged(const QString &name, int viewers);
     void historyDeleted(qint64 vid);
 
 private slots:

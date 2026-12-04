@@ -77,3 +77,20 @@ CREATE TABLE IF NOT EXISTS upload_task (
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_uid (uid)
 ) ENGINE=InnoDB;
+
+-- 一次性推流凭证：登录（或主动刷新）时生成，推流成功即作废
+-- 目的：去掉客户端硬编码的 publishKey；流名随机 + 短期有效 + 只能使用一次
+CREATE TABLE IF NOT EXISTS push_ticket (
+  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  uid         BIGINT UNSIGNED NOT NULL,
+  stream_name VARCHAR(64) NOT NULL,          -- 随机流名 u<uid>_<16hex>
+  push_token  CHAR(32)    NOT NULL,          -- 校验用，随 RTMP URL 的 ?token= 传递
+  expire_at   DATETIME    NOT NULL,
+  used        TINYINT     NOT NULL DEFAULT 0, -- 0 未使用 1 已使用
+  used_at     DATETIME    NULL,
+  created_at  DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_stream (stream_name),
+  KEY idx_uid (uid),
+  KEY idx_expire (expire_at),
+  CONSTRAINT fk_ticket_user FOREIGN KEY (uid) REFERENCES user(id) ON DELETE CASCADE
+) ENGINE=InnoDB;

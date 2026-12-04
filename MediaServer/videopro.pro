@@ -11,7 +11,12 @@ equals(QT_MAJOR_VERSION, 5) {
     }
 }
 
-QT += core network sql
+QT += core network sql websockets
+
+# 直播状态推送用 QtWebSockets；模块缺失时给出人话，而不是一堆找不到头文件
+!qtHaveModule(websockets) {
+    error("需要 QtWebSockets 模块：Ubuntu 执行 sudo apt install libqt5websockets5-dev")
+}
 
 QT -= gui
 # 不加 console：Linux 上它只影响 Qt Creator 的"在终端中运行"提示，
@@ -33,12 +38,14 @@ SOURCES += \
     db/db.cpp \
     http/authhttp.cpp \
     http/liveregistry.cpp \
+    http/livepushserver.cpp \
     handler/authhandler.cpp \
     handler/socialhandler.cpp \
     handler/uploadhandler.cpp \
     handler/videohandler.cpp \
     service/crypto.cpp \
     service/transcoder.cpp \
+    service/recordcleaner.cpp \
     $$PWD/shared/protocol/protocol.cpp
 
 HEADERS += \
@@ -48,6 +55,7 @@ HEADERS += \
     db/db.h \
     http/authhttp.h \
     http/liveregistry.h \
+    http/livepushserver.h \
     handler/authhandler.h \
     handler/categories.h \
     handler/socialhandler.h \
@@ -55,6 +63,7 @@ HEADERS += \
     handler/videohandler.h \
     service/crypto.h \
     service/transcoder.h \
+    service/recordcleaner.h \
     $$PWD/shared/protocol/protocol.h
 
 DISTFILES += \

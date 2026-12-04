@@ -51,6 +51,60 @@ bool execOrFail(QSqlQuery &query, const vp::Frame &frame, ClientSession *session
 
 } // namespace
 
+
+namespace {
+
+/// 生成一张一次性推流凭证：随机流名 + 随机 token + 短期有效期
+/// 库里只存流名与 token 的绑定关系，on_publish 回调据此校验
+QJsonObject issuePushTicket(qint64 uid)
+{
+    const QString stream = QStringLiteral("u%1_%2").arg(uid).arg(crypto::randomHex(8));
+    const QString pushToken = crypto::randomHex(16);
+    const int minutes = Db::instance()
+            .configValue(QStringLiteral("live/pushTicketMinutes"), 10).toInt();
+
+    QString publicBase = Db::instance()
+            .configValue(QStringLiteral("media/publicBase"), QString()).toString();
+    while (publicBase.endsWith(QLatin1Char('/')))
+        publicBase.chop(1);
+    // https://host  ->  host；推流固定走 RTMPS 1936
+    QString host = publicBase;
+    host.remove(QRegularExpression(QStringLiteral("^https?://")));
+    host = host.section(QLatin1Char('/'), 0, 0).section(QLatin1Char(':'), 0, 0);
+
+    QSqlQuery insert(Db::instance().database());
+    insert.prepare(QStringLiteral(
+                       "INSERT INTO push_ticket (uid, stream_name, push_token, expire_at) "
+                       "VALUES (?, ?, ?, NOW() + INTERVAL ? MINUTE)"));
+    insert.addBindValue(uid);
+    insert.addBindValue(stream);
+    insert.addBindValue(pushToken);
+    insert.addBindValue(minutes);
+
+    QJsonObject out;
+    if (!insert.exec())
+    {
+        qCritical("[push] issue ticket failed: %s", qPrintable(insert.lastError().text()));
+        out.insert(QStringLiteral("code"), int(vp::ERR_INTERNAL));
+        out.insert(QStringLiteral("message"), QStringLiteral("生成推流凭证失败"));
+        return out;
+    }
+
+    out.insert(QStringLiteral("pushStream"), stream);
+    out.insert(QStringLiteral("pushToken"), pushToken);
+    out.insert(QStringLiteral("pushExpireAt"),
+               QDateTime::currentDateTime().addSecs(minutes * 60)
+                       .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    // 为什么把 token 塞进流名而不是 ?token=：
+    // 本机 nginx-rtmp 不回传客户端的 args，回调里拿不到 query，
+    // 嵌进流名（<stream>__<token>）任何 nginx 版本都能稳定解析。
+    out.insert(QStringLiteral("pushUrl"),
+               QStringLiteral("rtmps://%1:1936/live/%2__%3").arg(host, stream, pushToken));
+    return out;
+}
+
+} // namespace
+
 void authhandler::handleRegister(const vp::Frame &frame, ClientSession *session)
 {
     const QJsonObject body = bodyOf(frame);
@@ -184,6 +238,15 @@ void authhandler::handleLogin(const vp::Frame &frame, ClientSession *session)
     out.insert(QStringLiteral("uid"), static_cast<double>(uid));
     out.insert(QStringLiteral("nick"), nick);
     out.insert(QStringLiteral("expireDays"), 7);
+
+    // 一次性推流凭证：客户端开播前直接用它拼 rtmps 地址，不再硬编码密钥
+    const QJsonObject ticket = issuePushTicket(uid);
+    for (auto it = ticket.constBegin(); it != ticket.constEnd(); ++it)
+    {
+        if (it.key() != QLatin1String("code") && it.key() != QLatin1String("message"))
+            out.insert(it.key(), it.value());
+    }
+
     qInfo("[auth] login ok uid=%lld", static_cast<long long>(uid));
     router::reply(session, frame.cmd, out);
 }
@@ -219,5 +282,24 @@ void authhandler::handleHeartbeat(const vp::Frame &frame, ClientSession *session
     out.insert(QStringLiteral("uid"), static_cast<double>(uid));
     out.insert(QStringLiteral("serverTime"),
                QString::number(QDateTime::currentSecsSinceEpoch()));
+    router::reply(session, frame.cmd, out);
+}
+
+void authhandler::handlePushTicket(const vp::Frame &frame, ClientSession *session)
+{
+    qint64 uid = 0;
+    if (!router::requireAuth(frame, session, &uid))
+        return;
+
+    const QJsonObject ticket = issuePushTicket(uid);
+    const int code = ticket.value(QStringLiteral("code")).toInt(0);
+    if (code != 0)
+    {
+        router::replyError(session, frame.cmd, vp::ErrorCode(code),
+                           ticket.value(QStringLiteral("message")).toString());
+        return;
+    }
+
+    QJsonObject out = ticket;
     router::reply(session, frame.cmd, out);
 }

@@ -1,4 +1,6 @@
 #include "clientsession.h"
+
+#include <QDateTime>
 #include "router.h"
 
 #include <QDebug>
@@ -24,10 +26,18 @@ QString ClientSession::peer() const
             .arg(m_sock->peerPort());
 }
 
+qint64 ClientSession::authAgeMs() const
+{
+    if (m_authAtMs <= 0)
+        return -1;
+    return QDateTime::currentMSecsSinceEpoch() - m_authAtMs;
+}
+
 void ClientSession::setAuth(qint64 uid, const QString &token)
 {
     m_uid = uid;
     m_token = token;
+    m_authAtMs = QDateTime::currentMSecsSinceEpoch();
 }
 
 void ClientSession::clearAuth()

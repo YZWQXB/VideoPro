@@ -302,6 +302,9 @@ void VideoPlayer::  run()
     // 期间 seek 只能干等（中断回调在同一段 IO 内不一定被轮询到）。
     // 限到 0.5 秒后，最坏情况也能在半秒内回到"可响应 seek"的循环点。
     AVDictionary *openOpts = NULL;
+    // 自签证书：https 的 HLS 需要跳过校验（内网部署；换成正规证书后应删掉这行）
+    if (QString::fromUtf8(file_path).startsWith(QStringLiteral("https://")))
+        av_dict_set(&openOpts, "tls_verify", "0", 0);
     av_dict_set(&openOpts, "rw_timeout", "500000", 0);
     av_dict_set(&openOpts, "timeout", "500000", 0);
     int res = avformat_open_input(&pFormatCtx, file_path, NULL, &openOpts);
@@ -453,6 +456,7 @@ void VideoPlayer::  run()
     }
     //    int64_t start_time = av_gettime();
     //    int64_t pts = 0; //当前视频帧的 pts
+
     // 8.循环读取视频
     //8.循环读取视频帧, 转换为 RGB 格式, 抛出信号去控件显示
     int ret, got_picture;

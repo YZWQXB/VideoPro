@@ -28,6 +28,8 @@ public:
     qint64 uid() const { return m_uid; }
     QString token() const { return m_token; }
     void setAuth(qint64 uid, const QString &token);
+    /// 最近一次通过 token 校验的时刻（毫秒），用于会话级缓存的有效期判断
+    qint64 authAgeMs() const;
     void clearAuth();
 
     /// "ip:port"，日志用
@@ -42,6 +44,7 @@ private:
     vp::FrameDecoder m_decoder;
     qint64         m_uid;
     QString        m_token;
+    qint64         m_authAtMs = 0;
 };
 
 #endif // VPSERVER_CLIENTSESSION_H

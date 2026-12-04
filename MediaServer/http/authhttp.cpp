@@ -1,4 +1,6 @@
 #include "authhttp.h"
+#include <QSqlQuery>
+#include "service/crypto.h"
 #include "liveregistry.h"
 
 #include "../db/db.h"
@@ -103,21 +105,73 @@ void AuthHttp::handleSocket(QTcpSocket *socket)
 
         if (path == QStringLiteral("/publish"))
         {
-            const QString expected = Db::instance()
-                    .configValue(QStringLiteral("live/publishKey"), QString())
-                    .toString();
-
-            // 流名约定为 "<uid>_<key>"，只校验最后一段
-            const int underscore = name.lastIndexOf(QLatin1Char('_'));
-            const QString key = underscore >= 0 ? name.mid(underscore + 1) : name;
-
-            if (expected.isEmpty() || name.isEmpty() || key != expected)
+            // 一次性凭证校验：流名形如 "<stream>__<token>"（token 由服务端下发，
+            // 嵌在流名里是因为本机 nginx-rtmp 不转发客户端的 args）。
+            const int sep = name.lastIndexOf(QStringLiteral("__"));
+            if (sep <= 0 || sep + 2 >= name.size())
             {
-                qWarning("[authhttp] publish denied: %s", qPrintable(name));
+                qWarning("[authhttp] publish denied (bad name format): %s", qPrintable(name));
+                writeAndClose(socket, 403, "Forbidden");
+                return;
+            }
+            const QString streamName = name.left(sep);
+            const QString token = name.mid(sep + 2);
+
+            QSqlQuery ticket(Db::instance().database());
+            ticket.prepare(QStringLiteral(
+                               "SELECT uid, push_token, expire_at > NOW() AS alive, used "
+                               "FROM push_ticket WHERE stream_name = ?"));
+            ticket.addBindValue(streamName);
+
+            if (!ticket.exec() || !ticket.next())
+            {
+                qWarning("[authhttp] publish denied (unknown stream): %s", qPrintable(streamName));
                 writeAndClose(socket, 403, "Forbidden");
                 return;
             }
 
+            const qint64 uid = ticket.value(0).toLongLong();
+            const QString storedToken = ticket.value(1).toString();
+            const bool alive = ticket.value(2).toInt() != 0;
+            const bool used = ticket.value(3).toInt() != 0;
+
+            if (used)
+            {
+                qWarning("[authhttp] publish denied (ticket already used): %s", qPrintable(streamName));
+                writeAndClose(socket, 403, "Forbidden");
+                return;
+            }
+            if (!alive)
+            {
+                qWarning("[authhttp] publish denied (ticket expired): %s", qPrintable(streamName));
+                writeAndClose(socket, 403, "Forbidden");
+                return;
+            }
+            if (!crypto::safeEquals(token, storedToken))
+            {
+                qWarning("[authhttp] publish denied (token mismatch): %s", qPrintable(streamName));
+                writeAndClose(socket, 403, "Forbidden");
+                return;
+            }
+
+            // 原子占位：并发两次 on_publish 时只有一条能成功
+            QSqlQuery mark(Db::instance().database());
+            mark.prepare(QStringLiteral(
+                             "UPDATE push_ticket SET used = 1, used_at = NOW() "
+                             "WHERE stream_name = ? AND used = 0"));
+            mark.addBindValue(streamName);
+            if (!mark.exec() || mark.numRowsAffected() != 1)
+            {
+                qWarning("[authhttp] publish denied (race/used): %s", qPrintable(streamName));
+                writeAndClose(socket, 403, "Forbidden");
+                return;
+            }
+
+            qInfo("[authhttp] publish allowed uid=%lld stream=%s",
+                  static_cast<long long>(uid), qPrintable(name));
+            // 注意：HLS 切片是按"完整发布名"落盘的，房间表必须存完整名，
+            // 否则列表里拼出来的 /live-hls/<name>.m3u8 会 404。
+            // 展示层的标题/主播由 handleLiveList 从 uid 解析，不依赖这个名字。
             LiveRegistry::instance().publishStarted(name);
             writeAndClose(socket, 200, "OK");
             return;
@@ -125,6 +179,7 @@ void AuthHttp::handleSocket(QTcpSocket *socket)
 
         if (path == QStringLiteral("/unpublish"))
         {
+            // 房间是按"完整发布名"登记的（含 __token），下线必须用同一个名字
             LiveRegistry::instance().publishStopped(name);
             writeAndClose(socket, 200, "OK");
             return;

@@ -3,7 +3,7 @@
 一个自建的「视频点播 + 直播」完整链路：Windows 桌面客户端（Qt Widgets）+ Linux 服务器（Qt Core + MySQL + nginx-rtmp）。
 
 - 客户端：浏览/搜索/收藏/观看历史、上传（分片续传）、内置播放器、电视频道、直播推流工作室
-- 服务端：账号体系、视频元数据、HLS 转码队列、上传会话、直播房间注册、nginx 静态分发
+- 服务端：账号体系、视频元数据、HLS 转码队列、上传会话、直播房间注册与状态推送（WebSocket）、nginx 静态分发
 
 ---
 
@@ -41,7 +41,7 @@ MediaPro/
 | 端 | 依赖 |
 | --- | --- |
 | 客户端 | Qt 5.12.11 (MinGW 7.3 32bit)、FFmpeg 4.2.2（工程内自带）、SDL2 2.0.10（工程内自带）、OpenCV（`res/opencv`） |
-| 服务端 | Ubuntu 22.04、Qt 5.15（`qtbase5-dev`）、g++、MySQL 8、nginx（含 nginx-rtmp-module）、ffmpeg |
+| 服务端 | Ubuntu 22.04、Qt 5.15（`qtbase5-dev` + `libqt5websockets5-dev`）、g++、MySQL 8、nginx（含 nginx-rtmp-module）、ffmpeg、**stunnel4**（RTMPS 终止） |
 | 协议 | 自定义二进制（4 字节长度 + 2 字节命令号 + JSON/原始载荷），见 `docs/protocol.md` |
 
 ## 三、构建与运行
@@ -95,12 +95,38 @@ python test_failure_visibility.py   # 转码失败可见性与重试
 
 服务端需先启动；脚本内默认连 `192.168.81.130:9000`，可用环境变量覆盖。
 
+## 四、运维
+
+### 录制文件清理
+
+直播录像落在 `/var/media/live`（nginx-rtmp `record all`），按保留期自动清理：
+
+```ini
+[record]
+path=/var/media/live
+keepDays=7          # 保留天数
+cleanEveryHours=1   # 扫描频率
+```
+
+服务端每小时自动扫一次，也可手动执行：
+
+```bash
+./videopro --cleanup-records            # 真删
+./videopro --cleanup-records --dry-run  # 只看会删哪些
+```
+
+### TLS
+
+- HTTPS：nginx 443，自签证书在 `/usr/local/nginx/conf/vp.crt|vp.key`
+- RTMPS：`stunnel4` 监听 1936 做 TLS 终止，转发到本机 1935（本机 nginx-rtmp 编译时未带 SSL）
+
 ## 五、已知限制
 
 | 项 | 说明 |
 | --- | --- |
-| 传输安全 | 9000/8081 为明文 TCP，未加 TLS；仅适合内网/教学环境 |
-| 推流密钥 | `live/publishKey` 同时写在服务端配置与客户端默认地址里，密钥泄露即可推流 |
+| 传输安全 | 推流走 RTMPS(1936)、HLS 走 HTTPS(443)；**封面走 HTTP**（Qt 5.12 Win 版无 OpenSSL，见下）；业务协议 9000/8081/8082 仍为明文 |
+| 封面为何不加密 | 原生客户端无"混合内容"限制，封面非敏感数据；让封面也走 HTTPS 需额外分发 3MB OpenSSL DLL，收益不抵成本。如确有需要，把 `media/coverBase` 删掉即跟随 `publicBase`，并在客户端目录放 `libssl-1_1.dll`/`libcrypto-1_1.dll` |
+| 推流凭证 | 已改为登录下发的一次性凭证（`push_ticket` 表），10 分钟有效、用后即废；不再有固定密钥 |
 | 存储 | 单机本地文件系统，无副本、无对象存储；盘满需人工清理 |
 | 跳转精度 | 默认 `-c copy` 切片只能切在源关键帧（5–8 秒颗粒）；开「精确跳转」重编码后为 2 秒 |
 | 倍速 | 播放器只保留 UI 占位，未实现真实变速 |

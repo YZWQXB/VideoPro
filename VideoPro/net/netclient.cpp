@@ -171,6 +171,15 @@ void NetClient::flushPending()
     m_pending.clear();
 }
 
+void NetClient::refreshPushTicket()
+{
+    if (m_user.token.isEmpty())
+        return;
+    QJsonObject body;
+    body.insert(QStringLiteral("token"), m_user.token);
+    sendFrame(vp::C2S_PUSH_TICKET, body);
+}
+
 void NetClient::login(const QString &phone, const QString &password)
 {
     QJsonObject body;
@@ -352,6 +361,26 @@ void NetClient::deleteHistory(qint64 vid)
     sendFrame(vp::C2S_HISTORY_DELETE, body);
 }
 
+void NetClient::liveJoin(const QString &name)
+{
+    if (m_user.token.isEmpty() || name.isEmpty())
+        return;
+    QJsonObject body;
+    body.insert(QStringLiteral("token"), m_user.token);
+    body.insert(QStringLiteral("name"), name);
+    sendFrame(vp::C2S_LIVE_JOIN, body);
+}
+
+void NetClient::liveLeave(const QString &name)
+{
+    if (m_user.token.isEmpty() || name.isEmpty())
+        return;
+    QJsonObject body;
+    body.insert(QStringLiteral("token"), m_user.token);
+    body.insert(QStringLiteral("name"), name);
+    sendFrame(vp::C2S_LIVE_LEAVE, body);
+}
+
 void NetClient::fetchLiveList()
 {
     sendFrame(vp::C2S_LIVE_LIST, QJsonObject());
@@ -405,11 +434,30 @@ void NetClient::onReadyRead()
                 m_user.uid   = qint64(body.value(QStringLiteral("uid")).toDouble());
                 m_user.nick  = body.value(QStringLiteral("nick")).toString();
                 m_user.token = body.value(QStringLiteral("token")).toString();
+                m_user.pushStream   = body.value(QStringLiteral("pushStream")).toString();
+                m_user.pushToken    = body.value(QStringLiteral("pushToken")).toString();
+                m_user.pushUrl      = body.value(QStringLiteral("pushUrl")).toString();
+                m_user.pushExpireAt = body.value(QStringLiteral("pushExpireAt")).toString();
                 emit loginSucceeded(m_user);
             }
             else
             {
                 emit loginFailed(code, humanMessage(code));
+            }
+            break;
+
+        case vp::S2C_PUSH_TICKET:
+            if (code == vp::ERR_OK)
+            {
+                m_user.pushStream   = body.value(QStringLiteral("pushStream")).toString();
+                m_user.pushToken    = body.value(QStringLiteral("pushToken")).toString();
+                m_user.pushUrl      = body.value(QStringLiteral("pushUrl")).toString();
+                m_user.pushExpireAt = body.value(QStringLiteral("pushExpireAt")).toString();
+                emit pushTicketRefreshed(m_user);
+            }
+            else
+            {
+                emit socialFailed(code, humanMessage(code));
             }
             break;
 
@@ -485,6 +533,15 @@ void NetClient::onReadyRead()
                 emit uploadFinished(static_cast<qint64>(body.value(QStringLiteral("vid")).toDouble()));
             else
                 emit uploadFailed(code, humanMessage(code));
+            break;
+
+        case vp::S2C_LIVE_JOIN:
+        case vp::S2C_LIVE_LEAVE:
+            if (code == vp::ERR_OK)
+                emit liveViewersChanged(body.value(QStringLiteral("name")).toString(),
+                                        body.value(QStringLiteral("viewers")).toInt());
+            else if (code != vp::ERR_NOT_FOUND)     // 房间刚好结束不算错误
+                emit socialFailed(code, humanMessage(code));
             break;
 
         case vp::S2C_LIVE_LIST:

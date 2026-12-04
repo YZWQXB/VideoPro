@@ -24,6 +24,7 @@ const QHash<quint16, Handler> &handlerTable()
         { vp::C2S_LOGIN,     &authhandler::handleLogin },
         { vp::C2S_LOGOUT,    &authhandler::handleLogout },
         { vp::C2S_HEARTBEAT, &authhandler::handleHeartbeat },
+        { vp::C2S_PUSH_TICKET, &authhandler::handlePushTicket },
         { vp::C2S_VIDEO_LIST,   &videohandler::handleVideoList },
         { vp::C2S_VIDEO_DETAIL, &videohandler::handleVideoDetail },
         { vp::C2S_RECOMMEND,    &videohandler::handleRecommend },
@@ -32,6 +33,8 @@ const QHash<quint16, Handler> &handlerTable()
         { vp::C2S_VIDEO_RETRY,  &videohandler::handleVideoRetry },
         { vp::C2S_VIEW_REPORT,  &videohandler::handleViewReport },
         { vp::C2S_LIVE_LIST,    &videohandler::handleLiveList },
+        { vp::C2S_LIVE_JOIN,    &videohandler::handleLiveJoin },
+        { vp::C2S_LIVE_LEAVE,   &videohandler::handleLiveLeave },
         { vp::C2S_UPLOAD_INIT,   &uploadhandler::handleInit },
         { vp::C2S_UPLOAD_CHUNK,  &uploadhandler::handleChunk },
         { vp::C2S_UPLOAD_FINISH, &uploadhandler::handleFinish },
@@ -124,6 +127,20 @@ bool router::requireAuth(const vp::Frame &frame, ClientSession *session, qint64 
     {
         replyError(session, frame.cmd, vp::ERR_TOKEN_INVALID, QStringLiteral("缺少 token"));
         return false;
+    }
+
+    // 会话级缓存：同一条连接、同一个 token，60 秒内不再查库。
+    // 之前每个请求都要 SELECT 一次 session_token，占掉心跳这类轻请求一半以上的耗时。
+    // 60 秒是我们能接受的"token 已过期但连接还没断"的最大窗口。
+    if (session->isAuthed() && session->token() == token)
+    {
+        const qint64 age = session->authAgeMs();
+        if (age >= 0 && age < 60000)
+        {
+            if (uid != nullptr)
+                *uid = session->uid();
+            return true;
+        }
     }
 
     QSqlQuery query(Db::instance().database());

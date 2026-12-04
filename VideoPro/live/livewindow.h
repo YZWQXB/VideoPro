@@ -6,6 +6,9 @@
 #include <QTimer>
 #include <QElapsedTimer>
 
+class QProgressBar;
+class QLabel;
+
 class PicInPic_Read;
 class SaveVideoFileThread;
 class CameraWindow;
@@ -82,6 +85,10 @@ private:
     SaveVideoFileThread *m_pusher;     // 编码 + RTMP 推流(FFmpeg)
     CameraWindow *m_cameraWindow;      // 独立摄像头窗口
     Audio_Read *m_audio;               // 声音采集(QAudioInput)
+    QProgressBar *m_audioBar = nullptr;   // 麦克风电平条
+    QLabel       *m_audioStateLabel = nullptr;
+    QTimer       *m_audioWatch = nullptr; // 监听"多久没收到电平"，判定无声
+    qint64        m_lastLevelMs = 0;
 
     QTimer m_durationTimer;
     QElapsedTimer m_liveClock;

@@ -18,6 +18,12 @@ struct UserInfo
     qint64  uid   = 0;
     QString nick;
     QString token;
+
+    // 一次性推流凭证（登录时由服务端下发，用掉后调 C2S_PUSH_TICKET 换新）
+    QString pushStream;
+    QString pushToken;
+    QString pushUrl;        // rtmps://host:1936/live/<stream>?token=<token>
+    QString pushExpireAt;   // yyyy-MM-dd HH:mm:ss
 };
 
 struct VideoItem

@@ -24,6 +24,7 @@ enum Cmd : quint16 {
     C2S_LOGIN          = 0x0002,
     C2S_LOGOUT         = 0x0003,
     C2S_HEARTBEAT      = 0x0004,
+    C2S_PUSH_TICKET    = 0x0005,   // 换一张一次性推流凭证（登录时已下发一张）
     C2S_VIDEO_LIST     = 0x0010,
     C2S_VIDEO_DETAIL   = 0x0011,
     C2S_FAV_TOGGLE     = 0x0020,
@@ -39,6 +40,8 @@ enum Cmd : quint16 {
     C2S_UPLOAD_CHUNK   = 0x0041,
     C2S_UPLOAD_FINISH  = 0x0042,
     C2S_LIVE_LIST      = 0x0050,
+    C2S_LIVE_JOIN      = 0x0051,   // 进入直播间：观看人数 +1（同一 uid 幂等）
+    C2S_LIVE_LEAVE     = 0x0052,   // 离开直播间：观看人数 -1
     C2S_RECOMMEND      = 0x0060,
 
     // 响应码 = 请求码 | 0x8000，两端靠这一位区分方向，不必再查表
@@ -46,6 +49,7 @@ enum Cmd : quint16 {
     S2C_LOGIN          = 0x8002,
     S2C_LOGOUT         = 0x8003,
     S2C_HEARTBEAT      = 0x8004,
+    S2C_PUSH_TICKET    = 0x8005,
     S2C_VIDEO_LIST     = 0x8010,
     S2C_VIDEO_DETAIL   = 0x8011,
     S2C_FAV_TOGGLE     = 0x8020,
@@ -61,6 +65,8 @@ enum Cmd : quint16 {
     S2C_UPLOAD_CHUNK   = 0x8041,
     S2C_UPLOAD_FINISH  = 0x8042,
     S2C_LIVE_LIST      = 0x8050,
+    S2C_LIVE_JOIN      = 0x8051,
+    S2C_LIVE_LEAVE     = 0x8052,
     S2C_RECOMMEND      = 0x8060
 };
 

@@ -1,6 +1,7 @@
 #include "dialog.h"
 #include "loadlogin.h"
 #include "net/netclient.h"
+#include "net/livepushclient.h"
 #include "videomenu.h"
 #include "live/livewindow.h"
 
@@ -44,11 +45,20 @@ extern "C"
  *   --shot-register <png>  注册页截图
  */
 #undef main
+/// Windows 的 GUI 子系统程序里 qInfo 默认走 OutputDebugString，终端看不到；
+/// 统一转到 stderr，便于 --live-watch / --seek-test 这类验收看日志
+static void vpMessageHandler(QtMsgType, const QMessageLogContext &, const QString &msg)
+{
+    fprintf(stderr, "%s\n", qPrintable(msg));
+    fflush(stderr);
+}
+
 int main(int argc, char *argv[])
 {
     // 高 DPI 缩放需在 QApplication 构造前设置，否则 125%/150% 缩放下布局会挤
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication a(argc, argv);
+    qInstallMessageHandler(vpMessageHandler);
 
     // 服务端在局域网/本机，不能走系统代理：开着 Clash 一类工具时，
     // Qt 会把 192.168.x 的 TCP 也交给代理，表现成 "proxy type is invalid"
@@ -122,6 +132,9 @@ int main(int argc, char *argv[])
                               || arg1 == QStringLiteral("--tv-play")
                               || arg1 == QStringLiteral("--category")
                               || arg1 == QStringLiteral("--push")
+                              || arg1 == QStringLiteral("--live-watch")
+                              || arg1 == QStringLiteral("--go-live")
+                              || arg1 == QStringLiteral("--ws-auth-fail")
                               || arg1 == QStringLiteral("--try-login")
                               || arg1 == QStringLiteral("--live"));
 
@@ -231,6 +244,88 @@ int main(int argc, char *argv[])
             return 0;   // 用户关闭了登录框，或登录失败后主动退出
     }
 
+    // 调试用：--go-live <png> 走真实开播链路（换凭证 → 开工作室 → 点开始推流）
+    if (arg1 == QStringLiteral("--go-live"))
+    {
+        NetClient::instance()->login(QStringLiteral("13900000001"), QStringLiteral("123456"));
+        VideoMenu menu;
+        menu.show();
+
+        auto findStudio = []() -> QWidget * {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (w->isVisible() && w->findChild<QPushButton *>(QStringLiteral("pb_start")))
+                    return w;
+            return nullptr;
+        };
+
+        QTimer::singleShot(1200, &menu, [&menu]() { menu.showPage(1); });
+        QTimer::singleShot(2000, &menu, [&menu]() {
+            if (auto *btn = menu.findChild<QPushButton *>(QStringLiteral("pb_goLive")))
+                btn->click();
+        });
+        QTimer::singleShot(4500, &menu, [findStudio]() {
+            QWidget *studio = findStudio();
+            fprintf(stderr, "[go-live] studio=%p\n", static_cast<void *>(studio));
+            if (studio != nullptr)
+                if (auto *btn = studio->findChild<QPushButton *>(QStringLiteral("pb_start")))
+                    btn->click();
+        });
+        QTimer::singleShot(9500, &menu, [findStudio, arg2]() {
+            QWidget *studio = findStudio();
+            fprintf(stderr, "[go-live] shot studio=%p\n", static_cast<void *>(studio));
+            if (studio != nullptr && !arg2.isEmpty())
+                studio->grab().save(arg2);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--ws-auth-fail <秒> 用无效 token 连推送，验证"1008 后不再重连"
+    if (arg1 == QStringLiteral("--ws-auth-fail"))
+    {
+        auto *client = new LivePushClient;
+        QObject::connect(client, &LivePushClient::authRejected, []() {
+            qInfo("[debug] authRejected signal received");
+        });
+        client->connectToServer(QStringLiteral("192.168.81.130"), 8082,
+                                QStringLiteral("deadbeefdeadbeefdeadbeefdeadbeef"));
+        const int seconds = arg2.toInt() > 0 ? arg2.toInt() : 13;
+        QTimer::singleShot(seconds * 1000, [client]() { qApp->quit(); });
+        return a.exec();
+    }
+
+    // 调试用：--live-watch <秒> 自动登录并停在直播页，观察 WebSocket 推送
+    if (arg1 == QStringLiteral("--live-watch"))
+    {
+        // 推送需要 token，先登录（和 --shot 一致的最小账号）
+        NetClient::instance()->login(QStringLiteral("13900000001"), QStringLiteral("123456"));
+        VideoMenu menu;
+        menu.show();
+        QTimer::singleShot(800, &menu, [&menu]() { menu.showPage(1); });
+        const int seconds = arg2.toInt() > 0 ? arg2.toInt() : 20;
+        QTimer::singleShot(seconds * 1000, []() { qApp->quit(); });
+        return a.exec();
+    }
+
+    // 调试用：--push <rtmpUrl> <png> 打开直播工作室、自动开播、5 秒后截图
+    if (arg1 == QStringLiteral("--push"))
+    {
+        auto *live = new LiveWindow();
+        live->setAttribute(Qt::WA_DeleteOnClose);
+        live->setStreamUrl(arg2);
+        live->show();
+        QTimer::singleShot(1500, live, [live]() {
+            if (auto *btn = live->findChild<QPushButton *>(QStringLiteral("pb_start")))
+                btn->click();
+        });
+        QTimer::singleShot(6000, live, [live, arg3]() {
+            if (!arg3.isEmpty())
+                live->grab().save(arg3);
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
     VideoMenu menu;
     menu.show();
     menu.raise();
@@ -262,25 +357,6 @@ int main(int argc, char *argv[])
             menu.grab().save(arg2);
             qApp->quit();
         });
-    }
-
-    // 调试用：--push <rtmpUrl> <png> 打开直播工作室、自动开播、5 秒后截图
-    if (arg1 == QStringLiteral("--push"))
-    {
-        auto *live = new LiveWindow();
-        live->setAttribute(Qt::WA_DeleteOnClose);
-        live->setStreamUrl(arg2);
-        live->show();
-        QTimer::singleShot(1500, live, [live]() {
-            if (auto *btn = live->findChild<QPushButton *>(QStringLiteral("pb_start")))
-                btn->click();
-        });
-        QTimer::singleShot(6000, live, [live, arg3]() {
-            if (!arg3.isEmpty())
-                live->grab().save(arg3);
-            qApp->quit();
-        });
-        return a.exec();
     }
 
     // 调试用：--tv-play <png> 进电视页并点击第一个频道（复现播放崩溃）

@@ -18,10 +18,20 @@ password=CHANGE_ME
 [media]
 root=/var/media
 hlsTime=6
+# 封面/缩略图地址前缀。留空 = 跟随 publicBase（即 https）
+# 但 Qt 5.12(Windows) 未内置 OpenSSL，https 会报 TLS initialization failed，
+# 所以封面单独留在 http；视频流不受影响（走 FFmpeg，自带 TLS）
+coverBase=http://192.168.81.130
 # 客户端拿到的 HLS/封面地址前缀。库里只存相对路径（/hls/xxx/index.m3u8），
 # 换 IP 时只改这里一处，不用 UPDATE 整张表
 publicBase=http://192.168.81.130
 
 [live]
-# 推流鉴权密钥：流名必须以 _<publishKey> 结尾，否则 on_publish 返回 403
-publishKey=CHANGE_ME
+# 一次性推流凭证的有效期（分钟）。登录时下发一张，on_publish 校验后即作废
+pushTicketMinutes=10
+
+# 直播录像保留策略：每小时扫一次，删除超过 keepDays 天的 flv
+[record]
+path=/var/media/live
+keepDays=7
+cleanEveryHours=1

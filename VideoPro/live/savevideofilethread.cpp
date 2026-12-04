@@ -426,7 +426,12 @@ bool SaveVideoFileThread::openOutput()
     {
         AVDictionary *ioOpts = nullptr;
         if (isNetworkTarget)
+        {
             av_dict_set(&ioOpts, "rw_timeout", "5000000", 0); // 连接/读写超时 5 秒
+            // RTMPS 走自签证书：跳过证书链校验（换成正规证书后应删掉这行）
+            if (target.startsWith("rtmps://"))
+                av_dict_set(&ioOpts, "tls_verify", "0", 0);
+        }
 
         const int ret = avio_open2(&m_oc->pb, target.constData(), AVIO_FLAG_WRITE,
                                    nullptr, &ioOpts);

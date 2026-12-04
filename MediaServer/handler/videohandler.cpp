@@ -43,12 +43,34 @@ QString withBase(const QString &path)
     return base + path;
 }
 
+/// 封面/缩略图单独一个 base：Qt 5.12(Windows) 没带 OpenSSL，走不了 https。
+/// 视频流仍用 publicBase(https)，那边由 FFmpeg 处理（自带 TLS）。
+QString coverBase()
+{
+    QString base = Db::instance()
+            .configValue(QStringLiteral("media/coverBase"), QString())
+            .toString();
+    if (base.isEmpty())
+        return QString();
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    return base;
+}
+
+QString coverUrlOf(const QString &path)
+{
+    if (path.isEmpty())
+        return QString();
+    const QString base = coverBase();
+    return base.isEmpty() ? withBase(path) : base + path;
+}
+
 QJsonObject itemFromQuery(const QSqlQuery &query)
 {
     QJsonObject item;
     item.insert(QStringLiteral("id"), static_cast<double>(query.value(0).toLongLong()));
     item.insert(QStringLiteral("title"), query.value(1).toString());
-    item.insert(QStringLiteral("cover"), withBase(query.value(2).toString()));
+    item.insert(QStringLiteral("cover"), coverUrlOf(query.value(2).toString()));
     item.insert(QStringLiteral("category"), query.value(3).toString());
     item.insert(QStringLiteral("duration"), query.value(4).toInt());
     item.insert(QStringLiteral("hlsUrl"), withBase(query.value(5).toString()));
@@ -371,21 +393,61 @@ void videohandler::handleLiveList(const vp::Frame &frame, ClientSession *session
     while (base.endsWith(QLatin1Char('/')))
         base.chop(1);
 
+    // 主播昵称一次性查出来，避免每个房间一条 SQL
+    QHash<qint64, QString> nicks;
+    {
+        QSqlQuery query(Db::instance().database());
+        query.prepare(QStringLiteral("SELECT id, nick FROM user"));
+        if (query.exec())
+        {
+            while (query.next())
+                nicks.insert(query.value(0).toLongLong(), query.value(1).toString());
+        }
+    }
+
+    const QString liveRoot = mediaRoot() + QStringLiteral("/livehls");
+
     QJsonArray items;
     for (const QJsonValue &value : rooms)
     {
         const QJsonObject room = value.toObject();
         const QString name = room.value(QStringLiteral("name")).toString();
+        const qint64 uid = static_cast<qint64>(room.value(QStringLiteral("uid")).toDouble());
+        const int ageSeconds = room.value(QStringLiteral("ageSeconds")).toInt(0);
+
+        // 失效过滤：开播 15 秒后仍然没有切片文件（或切片已超过 60 秒没更新），
+        // 说明推流已经断了但 on_publish_done 没回调到——这种房间不该出现在广场。
+        // 15 秒是留给 nginx 产第一个切片的宽限期。
+        const QFileInfo slice(QStringLiteral("%1/%2.m3u8").arg(liveRoot, name));
+        const bool hasSlice = slice.exists();
+        const bool fresh = hasSlice
+                && slice.lastModified().secsTo(QDateTime::currentDateTime()) <= 60;
+        if (ageSeconds > 15 && !fresh)
+        {
+            qInfo("[live] hide stale room %s (exists=%d age=%ds)", qPrintable(name), int(hasSlice), ageSeconds);
+            continue;
+        }
+
+        const QString nick = nicks.value(uid);
+        QString title = room.value(QStringLiteral("title")).toString();
+        if (title.isEmpty())
+            title = nick.isEmpty() ? QStringLiteral("直播中") : QStringLiteral("%1的直播间").arg(nick);
+        const int viewers = room.value(QStringLiteral("viewers")).toInt(0);
 
         // 直播流名就是 nginx 的 HLS 文件名，直接拼出来给客户端
         QJsonObject item;
-        item.insert(QStringLiteral("id"), 0);
-        item.insert(QStringLiteral("title"), room.value(QStringLiteral("title")).toString());
+        item.insert(QStringLiteral("id"), static_cast<double>(uid));
+        item.insert(QStringLiteral("uid"), static_cast<double>(uid));
+        item.insert(QStringLiteral("title"), title);
         item.insert(QStringLiteral("cover"), QString());
         item.insert(QStringLiteral("category"), QStringLiteral("live"));
         item.insert(QStringLiteral("duration"), 0);
-        item.insert(QStringLiteral("views"), 0);
-        item.insert(QStringLiteral("author"), name.section(QLatin1Char('_'), 0, 0));
+        item.insert(QStringLiteral("views"), viewers);      // 直播卡片上的"N 人观看"
+        item.insert(QStringLiteral("author"), nick.isEmpty() ? QStringLiteral("主播") : nick);
+        item.insert(QStringLiteral("status"), QStringLiteral("live"));
+        item.insert(QStringLiteral("viewers"), viewers);
+        item.insert(QStringLiteral("startedAt"), room.value(QStringLiteral("startedAt")));
+        item.insert(QStringLiteral("name"), name);
         // 直播切片单独放在 /var/media/livehls，对外走 /live-hls/（别和点播 /hls/ 混）
         item.insert(QStringLiteral("hlsUrl"), base + QStringLiteral("/live-hls/") + name + QStringLiteral(".m3u8"));
         item.insert(QStringLiteral("live"), true);
@@ -396,6 +458,56 @@ void videohandler::handleLiveList(const vp::Frame &frame, ClientSession *session
     out.insert(QStringLiteral("page"), 1);
     out.insert(QStringLiteral("total"), items.size());
     out.insert(QStringLiteral("items"), items);
+    router::reply(session, frame.cmd, out);
+}
+
+void videohandler::handleLiveJoin(const vp::Frame &frame, ClientSession *session)
+{
+    qint64 uid = 0;
+    if (!router::requireAuth(frame, session, &uid))
+        return;
+
+    const QJsonObject in = QJsonDocument::fromJson(frame.body).object();
+    const QString name = in.value(QStringLiteral("name")).toString();
+    if (name.isEmpty())
+    {
+        router::replyError(session, frame.cmd, vp::ERR_BAD_PARAM, QStringLiteral("name 无效"));
+        return;
+    }
+
+    const int viewers = LiveRegistry::instance().join(name, uid);
+    if (viewers < 0)
+    {
+        router::replyError(session, frame.cmd, vp::ERR_NOT_FOUND, QStringLiteral("直播间已结束"));
+        return;
+    }
+
+    QJsonObject out;
+    out.insert(QStringLiteral("name"), name);
+    out.insert(QStringLiteral("viewers"), viewers);
+    router::reply(session, frame.cmd, out);
+}
+
+void videohandler::handleLiveLeave(const vp::Frame &frame, ClientSession *session)
+{
+    qint64 uid = 0;
+    if (!router::requireAuth(frame, session, &uid))
+        return;
+
+    const QJsonObject in = QJsonDocument::fromJson(frame.body).object();
+    const QString name = in.value(QStringLiteral("name")).toString();
+    if (name.isEmpty())
+    {
+        router::replyError(session, frame.cmd, vp::ERR_BAD_PARAM, QStringLiteral("name 无效"));
+        return;
+    }
+
+    // 房间已经结束（先收到 done 再收到 leave）也算成功，避免客户端报错
+    const int viewers = qMax(0, LiveRegistry::instance().leave(name, uid));
+
+    QJsonObject out;
+    out.insert(QStringLiteral("name"), name);
+    out.insert(QStringLiteral("viewers"), viewers);
     router::reply(session, frame.cmd, out);
 }
 

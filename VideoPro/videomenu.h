@@ -3,6 +3,8 @@
 
 #include <QDialog>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QList>
 
 #include "net/apicontract.h"
@@ -19,6 +21,7 @@ class QListView;
 class QStandardItemModel;
 class QModelIndex;
 class LiveWindow;
+class LivePushClient;
 class VideoCardDelegate;
 class ThumbnailLoader;
 class UploadManager;
@@ -87,6 +90,8 @@ private slots:
 
     /// 「开始直播」/「直播工作室」：打开内嵌的直播模块（原 recordvideo）
     void onStartLiveStudio();
+    /// 真正创建并显示直播工作室（拿到新凭证后调用）
+    void openLiveStudio(const QString &pushUrl);
     /// 重新登录：清掉本地会话后弹登录框
     void onRelogin();
 
@@ -105,6 +110,10 @@ private slots:
     void onCardActivated(const QModelIndex &index);
     void onSocialList(int kind, const vp::VideoList &items);
     void onLiveList(const vp::VideoList &items);
+    /// 推送事件：整表替换 / 插入或更新一张卡 / 移除一张卡
+    void applyLiveSnapshot(const QJsonArray &rooms);
+    void upsertLiveCard(const QJsonObject &room, bool prepend);
+    void removeLiveCard(const QString &name);
     void onFavContextMenu(const QPoint &pos);
     void onHomeContextMenu(const QPoint &pos);
     void onHistoryActivated(const QModelIndex &index);
@@ -169,7 +178,10 @@ protected:
 private:
     Ui::VideoMenu *ui;
     QList<QLabel *> m_covers;          // 直播页封面（其余页面已改用 delegate）
-    LiveWindow *m_liveWindow;          // 直播工作室（原 recordvideo 功能），单例
+    LiveWindow *m_liveWindow;
+    QTimer     *m_liveTimer = nullptr;   ///< 直播广场兜底刷新（WS 断线时才会用到）
+    LivePushClient *m_livePush = nullptr; ///< 直播状态推送（WebSocket）
+    bool m_pendingLiveStudio = false;      ///< 已请求新凭证，等回调开工作室
 
     QStandardItemModel  *m_homeModel;
     QStandardItemModel  *m_favModel;

@@ -31,6 +31,12 @@ void handleViewReport(const vp::Frame &frame, ClientSession *session);
 /// 正在直播的房间（数据来自 nginx 回调写入的内存表）
 void handleLiveList(const vp::Frame &frame, ClientSession *session);
 
+/// 进入直播间：观看人数 +1（同一用户幂等）
+void handleLiveJoin(const vp::Frame &frame, ClientSession *session);
+
+/// 离开直播间：观看人数 -1
+void handleLiveLeave(const vp::Frame &frame, ClientSession *session);
+
 } // namespace videohandler
 
 #endif // VPSERVER_VIDEOHANDLER_H

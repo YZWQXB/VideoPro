@@ -42,6 +42,8 @@ public:
 signals:
     /// 一帧 FLTP 数据(8192 字节), 接收方负责释放
     void SIG_sendAudioFrameData(uint8_t *buffer, int buffer_size);
+    /// 每帧 PCM 的峰值电平：level 0..100（-60dB→0dB 线性映射），voiced 表示是否有人声
+    void SIG_levelChanged(int level, bool voiced);
 
 public slots:
     void slot_openAudio();   // 开始采集

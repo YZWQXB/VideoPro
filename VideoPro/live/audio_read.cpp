@@ -1,5 +1,7 @@
 #include "audio_read.h"
 
+#include <cmath>
+
 #include <QAudioInput>
 #include <QAudioDeviceInfo>
 #include <QIODevice>
@@ -200,6 +202,32 @@ void Audio_Read::emitOneFrame(const uint8_t *pcm, int samples)
     if (converted < 0)
     {
         qWarning() << "swr_convert 失败:" << converted;
+    }
+
+    // 顺手算一次电平：主播要靠这个进度条确认"到底有没有声音"
+    {
+        const float *left  = reinterpret_cast<const float *>(out[0]);
+        const float *right = reinterpret_cast<const float *>(out[1]);
+        float peak = 0.0f;
+        for (int i = 0; i < AAC_FRAME_SAMPLES; ++i)
+        {
+            peak = qMax(peak, qAbs(left[i]));
+            peak = qMax(peak, qAbs(right[i]));
+        }
+        // -60dB..0dB 映射到 0..100；低于 -66dB 认为静音
+        const int level = peak <= 0.0005f
+                ? 0
+                : qBound(0, int((20.0f * std::log10(peak) + 60.0f) / 60.0f * 100.0f), 100);
+        if (qEnvironmentVariableIsSet("VP_AUDIO_DEBUG"))
+        {
+            static int n = 0;
+            if (++n % 40 == 1)
+            {
+                fprintf(stderr, "[audio] peak=%.6f level=%d\n", peak, level);
+                fflush(stderr);
+            }
+        }
+        Q_EMIT SIG_levelChanged(level, peak > 0.0005f);
     }
 
     // 交给编码线程, 由接收方释放

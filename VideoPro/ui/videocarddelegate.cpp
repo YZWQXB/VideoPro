@@ -252,9 +252,13 @@ void VideoCardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
     painter->setFont(metaFont);
     painter->setPen(QColor(theme::kTextSecondary));
 
-    // 卡片只显示播放次数：作者名对浏览没帮助，还会把这一行挤满
-    const QString views = viewsText(index.data(RoleViews).toInt());
-    const QString meta = QStringLiteral("%1 次播放").arg(views);
+    const int views = index.data(RoleViews).toInt();
+    const QString author = index.data(RoleAuthor).toString();
+    // 直播卡片显示"主播 · N 人观看"，点播卡片只显示播放次数
+    const QString meta = index.data(RoleLive).toBool()
+            ? QStringLiteral("%1 · %2 人观看").arg(author.isEmpty() ? QStringLiteral("主播") : author,
+                                                   QString::number(views))
+            : QStringLiteral("%1 次播放").arg(viewsText(views));
 
     const QRect metaRect(titleRect.left(), titleRect.bottom(),
                          titleRect.width(), QFontMetrics(metaFont).height());

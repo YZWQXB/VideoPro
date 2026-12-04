@@ -1,12 +1,20 @@
 #include "core/server.h"
 #include "db/db.h"
 #include "http/authhttp.h"
+#include "http/livepushserver.h"
+#include "http/liveregistry.h"
+#include "service/recordcleaner.h"
 #include "service/transcoder.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QTimer>
+#include <QSettings>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSqlQuery>
 
 /**
  * VideoPro 服务端入口
@@ -21,6 +29,53 @@ int main(int argc, char *argv[])
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("videopro"));
     app.setOrganizationName(QStringLiteral("MediaPro"));
+
+    // 运维子命令：录制清理。放在配置解析之前，这样没配置也能先清磁盘。
+    //   videopro --cleanup-records [--dry-run] [--json]
+    // 目录/保留天数可用环境变量覆盖（测试与临时排查用）：
+    //   VP_RECORD_DIR / VP_RECORD_KEEP_DAYS
+    if (app.arguments().contains(QStringLiteral("--cleanup-records")))
+    {
+        const QStringList args = app.arguments();
+        const bool dryRun = args.contains(QStringLiteral("--dry-run"));
+        const bool asJson = args.contains(QStringLiteral("--json"));
+
+        QString dir = qEnvironmentVariable("VP_RECORD_DIR");
+        int keepDays = qEnvironmentVariable("VP_RECORD_KEEP_DAYS").toInt();
+
+        if (dir.isEmpty() || keepDays <= 0)
+        {
+            // 没有环境变量时退回读配置（找不到配置就用默认值）
+            QString ini;
+            for (const QString &candidate : { QDir::current().filePath(QStringLiteral("config.ini")),
+                                              QCoreApplication::applicationDirPath() + QStringLiteral("/config.ini") })
+            {
+                if (QFileInfo::exists(candidate)) { ini = candidate; break; }
+            }
+            if (!ini.isEmpty())
+            {
+                QSettings settings(ini, QSettings::IniFormat);
+                if (dir.isEmpty())
+                    dir = settings.value(QStringLiteral("record/path"), QStringLiteral("/var/media/live")).toString();
+                if (keepDays <= 0)
+                    keepDays = settings.value(QStringLiteral("record/keepDays"), 7).toInt();
+            }
+            if (dir.isEmpty())
+                dir = QStringLiteral("/var/media/live");
+            if (keepDays <= 0)
+                keepDays = 7;
+        }
+
+        const RecordCleanResult r = cleanupRecordings(dir, keepDays, dryRun);
+        if (asJson)
+        {
+            printf("{\"scanned\":%d,\"deleted\":%d,\"wouldDelete\":%d,\"kept\":%d,\"bytes\":%lld}\n",
+                   r.scanned, dryRun ? 0 : r.deleted, dryRun ? r.deleted : 0, r.kept,
+                   static_cast<long long>(r.bytes));
+            fflush(stdout);
+        }
+        return 0;
+    }
 
     // 配置文件查找顺序：
     //   1) 命令行第一个参数
@@ -105,8 +160,93 @@ int main(int argc, char *argv[])
     if (!authHttp.start(quint16(authPort)))
         return 1;
 
+    // 直播状态推送（WebSocket）：客户端连上就能收到房间快照与开播/下播事件，
+    // 广场不必再每 5 秒轮询。
+    LivePushServer livePush;
+    QString publicBase = Db::instance()
+            .configValue(QStringLiteral("media/publicBase"), QString())
+            .toString();
+    while (publicBase.endsWith(QLatin1Char('/')))
+        publicBase.chop(1);
+    livePush.setPublicBase(publicBase);
+
+    // 快照里要带主播昵称，需要查库，所以在这里提供而不是放在 push 内部
+    livePush.setSnapshotProvider([publicBase]() {
+        QJsonArray items;
+        QHash<qint64, QString> nicks;
+        QSqlQuery nickQuery(Db::instance().database());
+        if (nickQuery.exec(QStringLiteral("SELECT id, nick FROM user")))
+        {
+            while (nickQuery.next())
+                nicks.insert(nickQuery.value(0).toLongLong(), nickQuery.value(1).toString());
+        }
+
+        const QJsonArray rooms = LiveRegistry::instance().snapshot();
+        for (const QJsonValue &value : rooms)
+        {
+            const QJsonObject room = value.toObject();
+            const QString name = room.value(QStringLiteral("name")).toString();
+            const qint64 uid = static_cast<qint64>(room.value(QStringLiteral("uid")).toDouble());
+            const QString nick = nicks.value(uid);
+            QString title = room.value(QStringLiteral("title")).toString();
+            if (title.isEmpty())
+                title = nick.isEmpty() ? QStringLiteral("直播中")
+                                       : QStringLiteral("%1的直播间").arg(nick);
+
+            QJsonObject item;
+            item.insert(QStringLiteral("name"), name);
+            item.insert(QStringLiteral("uid"), static_cast<double>(uid));
+            item.insert(QStringLiteral("title"), title);
+            item.insert(QStringLiteral("author"), nick.isEmpty() ? QStringLiteral("主播") : nick);
+            item.insert(QStringLiteral("viewers"), room.value(QStringLiteral("viewers")).toInt());
+            item.insert(QStringLiteral("status"), QStringLiteral("live"));
+            item.insert(QStringLiteral("hlsUrl"),
+                        publicBase + QStringLiteral("/live-hls/") + name + QStringLiteral(".m3u8"));
+            items.append(item);
+        }
+        return items;
+    });
+
+    const QByteArray pushPortEnv = qgetenv("VP_PUSH_PORT");
+    const int pushPort = pushPortEnv.isEmpty()
+            ? Db::instance().configValue(QStringLiteral("server/pushPort"), 8082).toInt()
+            : pushPortEnv.toInt();
+    if (!livePush.start(quint16(pushPort)))
+        return 1;
+
+    QObject::connect(&LiveRegistry::instance(), &LiveRegistry::roomStarted,
+            &livePush, &LivePushServer::onRoomStarted);
+    QObject::connect(&LiveRegistry::instance(), &LiveRegistry::roomStopped,
+            &livePush, &LivePushServer::onRoomStopped);
+    QObject::connect(&LiveRegistry::instance(), &LiveRegistry::viewersChanged,
+            &livePush, &LivePushServer::onViewersChanged);
+
     // 上次进程退出时可能还有 status=0 的视频，重新排进转码队列
     Transcoder::instance().resumePending();
+
+    // 录制文件定时清理：默认每小时一次、保留 7 天（config.ini 的 [record] 段可改）
+    {
+        const QString recordDir = Db::instance()
+                .configValue(QStringLiteral("record/path"), QStringLiteral("/var/media/live")).toString();
+        const int keepDays = Db::instance()
+                .configValue(QStringLiteral("record/keepDays"), 7).toInt();
+        const int everyHours = qMax(1, Db::instance()
+                .configValue(QStringLiteral("record/cleanEveryHours"), 1).toInt());
+
+        auto *cleaner = new QTimer(&app);
+        cleaner->setInterval(everyHours * 3600 * 1000);
+        QObject::connect(cleaner, &QTimer::timeout, &app, [recordDir, keepDays]() {
+            cleanupRecordings(recordDir, keepDays, false);
+        });
+        cleaner->start();
+
+        // 启动时先扫一次：避免服务停了几天后磁盘已经满
+        QTimer::singleShot(5000, &app, [recordDir, keepDays]() {
+            cleanupRecordings(recordDir, keepDays, false);
+        });
+        qInfo("[record] auto cleanup every %dh, keep %d days, dir=%s",
+              everyHours, keepDays, qPrintable(recordDir));
+    }
 
     qInfo("[main] videopro server ready (config=%s)", qPrintable(iniPath));
     return app.exec();

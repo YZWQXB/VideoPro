@@ -1,4 +1,4 @@
-QT       += core gui network sql multimedia
+QT       += core gui websockets network sql multimedia
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
@@ -13,6 +13,7 @@ SOURCES += \
     net/netclient.cpp \
     net/thumbnailloader.cpp \
     net/uploadmanager.cpp \
+    net/livepushclient.cpp \
     ui/previewplayer.cpp \
     ui/videocarddelegate.cpp \
     $$PWD/../shared/protocol/protocol.cpp \
@@ -36,6 +37,7 @@ HEADERS += \
     net/netclient.h \
     net/thumbnailloader.h \
     net/uploadmanager.h \
+    net/livepushclient.h \
     ui/previewplayer.h \
     ui/theme.h \
     ui/videocarddelegate.h \

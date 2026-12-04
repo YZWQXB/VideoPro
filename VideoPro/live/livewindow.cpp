@@ -1,5 +1,7 @@
 #include "livewindow.h"
 #include "ui_livewindow.h"
+#include <QDateTime>
+#include <QProgressBar>
 
 #include <QSettings>
 #include <QMessageBox>
@@ -58,6 +60,72 @@ LiveWindow::LiveWindow(QWidget *parent)
     connect(m_capture, SIGNAL(SIG_sendVideoFrameData(uint8_t*,int)),
             m_pusher, SLOT(slot_writeVideoFrame(uint8_t*,int)),
             Qt::DirectConnection);
+    // 麦克风电平条：主播用它确认"推出去的到底有没有声音"
+    m_audioBar = new QProgressBar(this);
+    m_audioBar->setRange(0, 100);
+    m_audioBar->setValue(0);
+    m_audioBar->setTextVisible(false);
+    m_audioBar->setFixedHeight(12);
+    m_audioBar->setToolTip(QStringLiteral("麦克风实时电平：-60dB 到 0dB 映射为 0-100"));
+    m_audioBar->setStyleSheet(QStringLiteral(
+        "QProgressBar{border:1px solid #D5D8DC;border-radius:6px;background:#EDEFF2;}"
+        "QProgressBar::chunk{background:#22C55E;border-radius:5px;}"));
+    ui->verticalLayout_audioDev->addWidget(m_audioBar);
+
+    m_audioStateLabel = new QLabel(QStringLiteral("麦克风未开启"), this);
+    QFont stateFont = m_audioStateLabel->font();
+    stateFont.setPixelSize(11);
+    m_audioStateLabel->setFont(stateFont);
+    m_audioStateLabel->setStyleSheet(QStringLiteral("color:#9499A0;"));
+    ui->verticalLayout_audioDev->addWidget(m_audioStateLabel);
+
+    // 连续 1.2 秒收不到电平回调 → 判定"无声音"（设备被占用/系统静音/线没插）
+    m_audioWatch = new QTimer(this);
+    m_audioWatch->setInterval(600);
+    connect(m_audioWatch, &QTimer::timeout, this, [this]() {
+        if (!m_audio->isOpen())
+        {
+            m_audioBar->setValue(0);
+            m_audioStateLabel->setText(QStringLiteral("麦克风未开启"));
+            m_audioStateLabel->setStyleSheet(QStringLiteral("color:#9499A0;"));
+            return;
+        }
+        const qint64 silentMs = QDateTime::currentMSecsSinceEpoch() - m_lastLevelMs;
+        if (silentMs > 1200)
+        {
+            m_audioBar->setValue(0);
+            m_audioStateLabel->setText(QStringLiteral("无声音：检查设备/系统音量"));
+            m_audioStateLabel->setStyleSheet(QStringLiteral("color:#F59E0B;"));
+        }
+    });
+    m_audioWatch->start();
+
+    connect(m_audio, &Audio_Read::SIG_levelChanged, this, [this](int level, bool voiced) {
+        m_lastLevelMs = QDateTime::currentMSecsSinceEpoch();
+        m_audioBar->setValue(level);
+        if (!voiced)
+        {
+            m_audioBar->setStyleSheet(QStringLiteral(
+                "QProgressBar{border:1px solid #D5D8DC;border-radius:6px;background:#EDEFF2;}"
+                "QProgressBar::chunk{background:#B9C0C8;border-radius:5px;}"));
+            m_audioStateLabel->setText(QStringLiteral("静音（< -60 dB）"));
+            m_audioStateLabel->setStyleSheet(QStringLiteral("color:#9499A0;"));
+        }
+        else
+        {
+            const QString color = level > 80 ? QStringLiteral("#EF4444") : QStringLiteral("#22C55E");
+            m_audioBar->setStyleSheet(QStringLiteral(
+                "QProgressBar{border:1px solid #D5D8DC;border-radius:6px;background:#EDEFF2;}"
+                "QProgressBar::chunk{background:%1;border-radius:5px;}").arg(color));
+            // level 是 -60..0dB 的线性映射，反推 dB 给主播看具体数值
+            const int db = qRound(level * 0.6) - 60;
+            m_audioStateLabel->setText(level > 80
+                    ? QStringLiteral("音量偏大（%1 dB）").arg(db)
+                    : QStringLiteral("麦克风正常（%1 dB）").arg(db));
+            m_audioStateLabel->setStyleSheet(QStringLiteral("color:#22C55E;"));
+        }
+    });
+
     connect(m_audio, SIGNAL(SIG_sendAudioFrameData(uint8_t*,int)),
             m_pusher, SLOT(slot_writeAudioFrameData(uint8_t*,int)),
             Qt::DirectConnection);
@@ -224,6 +292,13 @@ bool LiveWindow::openAudio()
 void LiveWindow::closeAudio()
 {
     m_audio->slot_closeAudio();
+    if (m_audioBar != nullptr)
+        m_audioBar->setValue(0);
+    if (m_audioStateLabel != nullptr)
+    {
+        m_audioStateLabel->setText(QStringLiteral("麦克风未开启"));
+        m_audioStateLabel->setStyleSheet(QStringLiteral("color:#9499A0;"));
+    }
 }
 
 void LiveWindow::on_cb_audio_toggled(bool checked)
