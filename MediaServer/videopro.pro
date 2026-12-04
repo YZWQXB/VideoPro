@@ -37,7 +37,7 @@ SOURCES += \
     core/server.cpp \
     db/db.cpp \
     http/authhttp.cpp \
-    http/liveregistry.cpp \
+    service/liveregistry.cpp \
     http/livepushserver.cpp \
     handler/authhandler.cpp \
     handler/socialhandler.cpp \
@@ -54,7 +54,7 @@ HEADERS += \
     core/server.h \
     db/db.h \
     http/authhttp.h \
-    http/liveregistry.h \
+    service/liveregistry.h \
     http/livepushserver.h \
     handler/authhandler.h \
     handler/categories.h \

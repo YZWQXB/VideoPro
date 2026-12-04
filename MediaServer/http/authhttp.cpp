@@ -1,7 +1,7 @@
 #include "authhttp.h"
 #include <QSqlQuery>
 #include "service/crypto.h"
-#include "liveregistry.h"
+#include "../service/liveregistry.h"
 
 #include "../db/db.h"
 

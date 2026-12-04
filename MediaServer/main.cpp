@@ -2,7 +2,7 @@
 #include "db/db.h"
 #include "http/authhttp.h"
 #include "http/livepushserver.h"
-#include "http/liveregistry.h"
+#include "service/liveregistry.h"
 #include "service/recordcleaner.h"
 #include "service/transcoder.h"
 

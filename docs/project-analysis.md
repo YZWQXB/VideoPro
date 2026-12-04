@@ -235,7 +235,7 @@ main.cpp ──┬─► Db(单例，MySQL 连接)
 | `service/transcoder.*` | 62/276 | 转码队列（单线程串行） | `enqueue()`、`startNext()`、`onProcessFinished()` |
 | `service/crypto.*` | 30/50 | pbkdf2 + 随机盐/hex | `pbkdf2Hex()`、`randomHex()` |
 | `http/authhttp.*` | 34/141 | 推流鉴权 HTTP 服务（8081） | `handleSocket()` |
-| `http/liveregistry.*` | 38/47 | 直播房间内存表 | `publishStarted/Stopped()`、`snapshot()` |
+| `service/liveregistry.*` | 38/47 | 直播房间内存表 | `publishStarted/Stopped()`、`snapshot()` |
 | `db/db.*` | 37/79 | MySQL 连接单例 | `Db::instance().database()` |
 | `db/schema.sql` | - | 建库建表 | 6 张表 |
 

@@ -3,7 +3,7 @@
 #include "../core/clientsession.h"
 #include "../core/router.h"
 #include "../db/db.h"
-#include "../http/liveregistry.h"
+#include "../service/liveregistry.h"
 #include "../service/transcoder.h"
 #include "categories.h"
 
