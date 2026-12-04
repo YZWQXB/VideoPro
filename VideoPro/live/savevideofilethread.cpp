@@ -47,10 +47,20 @@ bool SaveVideoFileThread::isRecording() const
 }
 
 // ==================== 1.1 做编码之前的准备 ====================
+qint64 SaveVideoFileThread::msSinceLastWrite() const
+{
+    return m_lastWrite.isValid() ? m_lastWrite.elapsed() : 0;
+}
+
 void SaveVideoFileThread::slot_setInfo(const STRU_AV_FORMAT &format)
 {
     if (m_recording || isRunning())
         return;
+
+    // 新一轮推流：清掉上一轮可能残留的断流状态
+    m_writeFailures = 0;
+    m_streamDead = false;
+    m_lastWrite.start();
 
     m_avFormat = format;
 
@@ -251,7 +261,7 @@ void SaveVideoFileThread::slot_writeAudioFrameData(uint8_t *picture_buf, int buf
 }
 
 // ==================== 4.1 结束直播 ====================
-void SaveVideoFileThread::slot_closeRecord()
+bool SaveVideoFileThread::slot_closeRecord()
 {
     {
         QMutexLocker locker(&m_mutex);
@@ -261,8 +271,17 @@ void SaveVideoFileThread::slot_closeRecord()
     m_recording = false;
     m_waitCondition.wakeAll();
 
-    if (isRunning())
-        wait();
+    if (!isRunning())
+        return true;
+
+    if (!wait(3000))
+    {
+        // 线程卡在网络写里（rw_timeout 5s 或 TCP 重传）时，
+        // 这里绝不能无限等：GUI 线程一挂，定时器和界面全停。
+        qWarning("[live] 推流线程 3 秒内未退出，稍后重试");
+        return false;
+    }
+    return true;
 }
 
 // ==================== 2.5 写数据线程: 谁 pts 小先写谁 ====================
@@ -716,6 +735,9 @@ int SaveVideoFileThread::write_frame(AVFormatContext *fmt_ctx, AVCodecContext *c
     if (fmt_ctx == nullptr || c == nullptr || st == nullptr)
         return -1;
 
+    if (m_streamDead)
+        return -1;   // 已判定断流，等上层换票后重新开始
+
     // frame 传 nullptr 表示冲刷编码器里的缓存帧
     int ret = avcodec_send_frame(c, frame);
     if (ret < 0 && ret != AVERROR_EOF)
@@ -753,7 +775,22 @@ int SaveVideoFileThread::write_frame(AVFormatContext *fmt_ctx, AVCodecContext *c
         }
 
         if (av_interleaved_write_frame(fmt_ctx, pkt) < 0)
-            Q_EMIT SIG_recordError(QStringLiteral("推送数据帧失败"));
+        {
+            // 连续失败说明链路断了：报一次错并退出循环，交给上层换票重连。
+            // （原来每帧都发一次信号，既刷屏又拿不到"断流"这个明确时机）
+            if (++m_writeFailures >= 3)
+            {
+                m_streamDead = true;
+                Q_EMIT SIG_recordError(QStringLiteral("推送数据帧失败"));
+                av_packet_unref(pkt);
+                break;
+            }
+        }
+        else
+        {
+            m_writeFailures = 0;
+            m_lastWrite.restart();
+        }
 
         av_packet_unref(pkt);
     }

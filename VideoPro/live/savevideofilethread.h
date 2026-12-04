@@ -1,6 +1,7 @@
 #ifndef SAVEVIDEOFILETHREAD_H
 #define SAVEVIDEOFILETHREAD_H
 
+#include <QElapsedTimer>
 #include <QThread>
 #include <QMutex>
 #include <QWaitCondition>
@@ -87,6 +88,14 @@ public:
     ~SaveVideoFileThread() override;
 
     bool isRecording() const;
+    /// 距上次成功写入的毫秒数；静默断网时写调用会长时间不返回，
+    /// 靠这个让上层用看门狗判定断流（TCP 重传可能几分钟才报错）
+    qint64 msSinceLastWrite() const;
+
+private:
+    mutable QElapsedTimer m_lastWrite;   ///< 最后一次成功写帧的时刻
+    int  m_writeFailures = 0;   ///< 连续写失败次数，达到阈值即判定断流
+    bool m_streamDead = false;  ///< 已判定断流：后续帧直接丢弃，只报一次错
 
 signals:
     void SIG_recordError(QString msg);
@@ -101,7 +110,9 @@ public slots:
     /// 采集到的一帧音频数据(FLTP), 函数内接管 picture_buf
     void slot_writeAudioFrameData(uint8_t *picture_buf, int buffer_size);
     /// 结束直播: 停止采集 -> 冲刷队列 -> 断开连接
-    void slot_closeRecord();
+    /// 结束推流；返回 true 表示线程已退出。
+    /// 有界等待（3 秒）：网络卡死时不能把 GUI 线程无限挂起。
+    bool slot_closeRecord();
 
 protected:
     void run() override;

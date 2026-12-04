@@ -272,7 +272,8 @@ int main(int argc, char *argv[])
                 if (auto *btn = studio->findChild<QPushButton *>(QStringLiteral("pb_start")))
                     btn->click();
         });
-        QTimer::singleShot(9500, &menu, [findStudio, arg2]() {
+        const int totalMs = args.value(3).toInt() > 0 ? args.value(3).toInt() * 1000 : 9500;
+        QTimer::singleShot(totalMs, &menu, [findStudio, arg2]() {
             QWidget *studio = findStudio();
             fprintf(stderr, "[go-live] shot studio=%p\n", static_cast<void *>(studio));
             if (studio != nullptr && !arg2.isEmpty())
