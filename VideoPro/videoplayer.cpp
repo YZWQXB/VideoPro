@@ -275,7 +275,8 @@ void VideoPlayer::  run()
 
     // 注意：清零会把 stop() 刚置位的 quit 一起抹掉（开播瞬间关窗就会丢停止信号，
     // 线程再也退不出来，只能在析构里 terminate）。所以先存后恢复。
-    const int pendingQuit = m_videoState.quit;
+    const int pendingQuit = m_quitDuringRun ? 1 : 0;
+    m_quitDuringRun = false;
     memset ( &m_videoState , 0 , sizeof(VideoState) );
     m_videoState.quit = pendingQuit;
     m_videoState.volume = m_volume;
@@ -325,7 +326,10 @@ void VideoPlayer::  run()
     av_dict_free(&openOpts);
     if( res < 0 )
     {
-        qDebug()<<"can't open file";
+        char errbuf[AV_ERROR_MAX_STRING_SIZE] = {0};
+        av_strerror(res, errbuf, sizeof(errbuf));
+        qWarning("[player] can't open file: %s (err=%d, url=%s)",
+                 errbuf, res, qPrintable(QString::fromUtf8(file_path)));
         avformat_close_input(&pFormatCtx);
         //回收资源之后,在最后添加读取文件线程退出标志.
         m_videoState.readThreadFinished = true;
@@ -687,6 +691,12 @@ void VideoPlayer::pause()
 
 void VideoPlayer::stop(bool isWait)
 {
+    // 区分两种 stop：
+    //  1) 开播前 playMedia() 先停旧线程（此时 isRunning()==false）——不能把 quit 带进新一轮
+    //  2) 关窗时线程正在跑（isRunning()==true）——run() 的 memset 不能抹掉这个退出请求
+    if (isRunning())
+        m_quitDuringRun = true;
+
     m_videoState.quit = 1;
     if( isWait ) //阻塞标志
     {

@@ -110,6 +110,11 @@ private:
     QString m_fileName;
     VideoState m_videoState;
     PlayerState m_playerState;
+
+    /// stop() 是在 run() 执行期间调用的（关窗竞态），下一轮 run 必须保留 quit=1。
+    /// 与之相对：playMedia() 在开播前先 stop()，这次不该把 quit 带进新一轮，
+    /// 否则 FFmpeg 的中断回调会在 avformat_open_input 里立刻返回 AVERROR_EXIT。
+    bool m_quitDuringRun = false;
     int m_volume;
 
 };
