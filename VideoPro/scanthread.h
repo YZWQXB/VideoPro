@@ -1,6 +1,7 @@
 #ifndef SCANTHREAD_H
 #define SCANTHREAD_H
 
+#include <QAtomicInt>
 #include <QThread>
 
 #include "locallibrary.h"
@@ -17,6 +18,10 @@ class ScanThread : public QThread
 
 public:
     explicit ScanThread(const QString &directory, QObject *parent = nullptr);
+    ~ScanThread() override;
+
+    /// 请求停止：扫描中途退出程序时，不能把"仍在运行"的 QThread 交给析构
+    void requestStop();
 
     /// 取视频时长（秒），失败返回 0；单文件添加时也复用它
     static int probeDurationPublic(const QString &path);
@@ -30,6 +35,7 @@ protected:
 
 private:
     QString m_directory;
+    QAtomicInt m_abort{0};
 };
 
 #endif // SCANTHREAD_H

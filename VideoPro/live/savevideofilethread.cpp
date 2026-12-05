@@ -278,8 +278,12 @@ bool SaveVideoFileThread::slot_closeRecord()
     {
         // 线程卡在网络写里（rw_timeout 5s 或 TCP 重传）时，
         // 这里绝不能无限等：GUI 线程一挂，定时器和界面全停。
-        qWarning("[live] 推流线程 3 秒内未退出，稍后重试");
-        return false;
+        // 析构路径上不能只返回 false：QThread 带着"仍在运行"被销毁会 __fastfail。
+        // 这里作为最后手段强制结束（会丢几帧、跳过 FFmpeg 清理，但不会崩进程）。
+        qWarning("[live] 推流线程 3 秒内未退出，强制终止");
+        terminate();
+        wait(800);
+        return !isRunning();
     }
     return true;
 }

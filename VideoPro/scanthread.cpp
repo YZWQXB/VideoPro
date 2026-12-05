@@ -40,6 +40,27 @@ int ScanThread::probeDurationPublic(const QString &path)
     return seconds;
 }
 
+ScanThread::~ScanThread()
+{
+    requestStop();
+    if (!isRunning())
+        return;
+
+    // 正在 avformat 探测某个文件时无法立刻返回，等 2 秒；
+    // 还不停就强制结束——带"仍在运行"状态析构会触发 __fastfail 直接崩进程。
+    if (!wait(2000))
+    {
+        qWarning("[scan] 扫描线程 2 秒未退出，强制终止");
+        terminate();
+        wait(500);
+    }
+}
+
+void ScanThread::requestStop()
+{
+    m_abort.storeRelease(1);
+}
+
 void ScanThread::run()
 {
     int added = 0;
@@ -49,6 +70,8 @@ void ScanThread::run()
                     QDirIterator::Subdirectories);
     while (it.hasNext())
     {
+        if (m_abort.loadAcquire() != 0)
+            break;
         const QString path = it.next();
 
         const QString suffix = QFileInfo(path).suffix().toLower();

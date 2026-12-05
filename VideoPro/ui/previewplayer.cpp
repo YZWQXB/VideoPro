@@ -45,8 +45,18 @@ void PreviewPlayer::startPreview(const QString &url)
 void PreviewPlayer::stopPreview()
 {
     m_abort.storeRelease(1);
-    if (isRunning())
-        wait(2000);     // 中断回调会让 av_read_frame 立刻返回，正常几十毫秒就退出了
+    if (!isRunning())
+        return;
+
+    // 中断回调会让 av_read_frame 立刻返回，正常几十毫秒就退出。
+    // 但万一卡在 open/读上（网络抖动），wait 超时后必须强制结束：
+    // QThread 在"仍在运行"状态下被销毁会触发 __fastfail（0xc0000602），直接崩进程。
+    if (!wait(2500))
+    {
+        qWarning("[preview] 线程 2.5 秒未退出，强制终止");
+        terminate();
+        wait(800);
+    }
 }
 
 int PreviewPlayer::interruptCallback(void *opaque)
@@ -81,8 +91,10 @@ void PreviewPlayer::run()
 
     AVDictionary *opts = nullptr;
     // 单位微秒：连接/读取各 6 秒，超时就放弃，避免 hover 卡住不响应
-    av_dict_set(&opts, "timeout", "6000000", 0);
-    av_dict_set(&opts, "rw_timeout", "6000000", 0);
+    // 预览只是缩略图级别的流，不需要长超时；压到 1.5 秒，
+    // 这样 stopPreview() 的中断 + 超时一定能在 wait 窗口内退出。
+    av_dict_set(&opts, "timeout", "1500000", 0);
+    av_dict_set(&opts, "rw_timeout", "1500000", 0);
 
     const QByteArray url = m_url.toUtf8();
     if (avformat_open_input(&fmt, url.constData(), nullptr, &opts) < 0)
