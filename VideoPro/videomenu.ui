@@ -526,7 +526,7 @@
             <cursorShape>PointingHandCursor</cursorShape>
            </property>
            <property name="text">
-            <string>开播设置</string>
+            <string>开播</string>
            </property>
            <property name="checkable">
             <bool>true</bool>
@@ -860,11 +860,14 @@
               <property name="cursor">
                <cursorShape>PointingHandCursor</cursorShape>
               </property>
+              <property name="toolTip">
+               <string>打开直播工作室，开始直播</string>
+              </property>
               <property name="text">
                <string>我要开播</string>
               </property>
               <property name="role" stdset="0">
-               <string>link</string>
+               <string>primary</string>
               </property>
              </widget>
             </item>

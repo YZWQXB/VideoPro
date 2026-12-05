@@ -142,7 +142,8 @@ int main(int argc, char *argv[])
                               || arg1 == QStringLiteral("--try-login")
                               || arg1 == QStringLiteral("--live")
                               || arg1 == QStringLiteral("--live-states")
-                              || arg1 == QStringLiteral("--push-long"));
+                              || arg1 == QStringLiteral("--push-long")
+                              || arg1 == QStringLiteral("--ui-check"));
 
     if (shotLogin || shotRegister)
     {
@@ -251,6 +252,44 @@ int main(int argc, char *argv[])
     }
 
     // 调试用：--go-live <png> 走真实开播链路（换凭证 → 开工作室 → 点开始推流）
+    // 调试用：--ui-check <前缀> 验证"直播广场右上角按钮""侧栏开播""开播后摄像头默认关闭"
+    if (arg1 == QStringLiteral("--ui-check"))
+    {
+        NetClient::instance()->login(QStringLiteral("13900000001"), QStringLiteral("123456"));
+        auto *menu = new VideoMenu;
+        menu->show();
+
+        const QString prefix = arg2;
+
+        QTimer::singleShot(1200, menu, [menu]() { menu->showPage(1); });
+        QTimer::singleShot(2200, menu, [menu, prefix]() {
+            if (auto *btn = menu->findChild<QPushButton *>(QStringLiteral("pb_goLive")))
+            {
+                qInfo("[ui-check] 我要开播按钮: text=%s role=%s visible=%d",
+                      qPrintable(btn->text()),
+                      qPrintable(btn->property("role").toString()),
+                      int(btn->isVisible()));
+            }
+            menu->grab().save(prefix + QStringLiteral("_plaza.png"));
+        });
+        QTimer::singleShot(2600, menu, [menu]() {
+            if (auto *btn = menu->findChild<QPushButton *>(QStringLiteral("pb_goLive")))
+                btn->click();
+        });
+        QTimer::singleShot(4200, menu, [prefix]() {
+            for (QWidget *w : QApplication::topLevelWidgets())
+            {
+                if (!w->isVisible() || w->findChild<QPushButton *>(QStringLiteral("pb_start")) == nullptr)
+                    continue;
+                if (auto *cam = w->findChild<QCheckBox *>(QStringLiteral("cb_camera")))
+                    qInfo("[ui-check] 摄像头默认勾选=%d", int(cam->isChecked()));
+                w->grab().save(prefix + QStringLiteral("_studio.png"));
+            }
+        });
+        QTimer::singleShot(5200, []() { qApp->quit(); });
+        return a.exec();
+    }
+
     if (arg1 == QStringLiteral("--go-live"))
     {
         NetClient::instance()->login(QStringLiteral("13900000001"), QStringLiteral("123456"));
