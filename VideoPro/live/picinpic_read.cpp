@@ -14,6 +14,10 @@ PicInPic_Read::PicInPic_Read(QObject *parent)
     , m_desktopOn(true)
 {
     connect(m_timer, SIGNAL(timeout()), this, SLOT(slot_getVideoFrame()));
+    // 定时器从一开始就跑：桌面/摄像头/离开三种画面都靠它出帧。
+    // 之前是"开摄像头才启动、关摄像头就停"，导致关掉摄像头后桌面链路一起停，
+    // 表现就是桌面捕捉黑屏。
+    m_timer->start(1000 / FRAME_RATE);
 }
 
 PicInPic_Read::~PicInPic_Read()
@@ -44,6 +48,8 @@ bool PicInPic_Read::pictureInPicture() const
 void PicInPic_Read::setDesktopEnabled(bool enable)
 {
     m_desktopOn = enable;
+    if (enable && !m_timer->isActive())
+        m_timer->start(1000 / FRAME_RATE);
 }
 
 bool PicInPic_Read::desktopEnabled() const
@@ -64,15 +70,12 @@ bool PicInPic_Read::slot_openVideo(int deviceIndex)
     if (!m_cap.isOpened())
         return false;
 
-    // 宁多勿少, 按帧率取帧
-    m_timer->start(1000 / FRAME_RATE);
     return true;
 }
 
 void PicInPic_Read::slot_closeVideo()
 {
-    m_timer->stop();
-
+    // 只释放摄像头；定时器继续跑，桌面采集不能被一起停掉
     QMutexLocker locker(&m_capMutex);
     if (m_cap.isOpened())
         m_cap.release();
@@ -107,25 +110,19 @@ void PicInPic_Read::slot_getVideoFrame()
         }
     }
 
-    // 两个画面源都不可用(未勾选桌面且摄像头没出帧), 这一轮直接跳过
-    if (!m_desktopOn && cameraImage.isNull())
-        return;
-
     if (!cameraImage.isNull())
         Q_EMIT SIG_sendPicInPic(cameraImage);
 
-    // 3) 直播画面: 桌面铺底(开播后叠加摄像头小窗) / 只有摄像头时铺满整帧
+    // 3) 直播画面：桌面优先；桌面关掉时摄像头当主画面；两个都没有 → 离开状态
     QImage outputImage;
-    if (m_desktopOn)
-    {
-        outputImage = (m_pip && !cameraImage.isNull())
-                ? composePictureInPicture(desktopImage, cameraImage)
-                : desktopImage;
-    }
-    else
-    {
+    if (m_desktopOn && !desktopImage.isNull())
+        outputImage = desktopImage;
+    else if (m_desktopOn && !m_lastDesktop.isNull())
+        outputImage = m_lastDesktop;              // 抓取瞬时失败：复用上一帧，避免闪黑
+    else if (!cameraImage.isNull())
         outputImage = fitToFrame(cameraImage);
-    }
+    else
+        outputImage = composeAwayFrame();         // 主播离开：黑屏 + 提示
 
     if (outputImage.isNull())
         return;
@@ -151,7 +148,10 @@ QImage PicInPic_Read::grabDesktopImage()
     if (shot.isNull())
         return QImage();
 
-    return fitToFrame(shot.toImage());
+    const QImage image = fitToFrame(shot.toImage());
+    if (!image.isNull())
+        m_lastDesktop = image;      // 记住最近一帧好画面
+    return image;
 }
 
 // 等比铺满输出尺寸再居中裁剪, 避免黑边, 统一成 RGB32 便于贴图
@@ -177,32 +177,26 @@ QImage PicInPic_Read::fitToFrame(const QImage &image)
 }
 
 // 桌面铺满背景 + 摄像头小窗贴在右下角(画中画)
-QImage PicInPic_Read::composePictureInPicture(const QImage &desktopImage,
-                                              const QImage &cameraImage)
+QImage PicInPic_Read::composeAwayFrame()
 {
-    QImage background(m_width, m_height, QImage::Format_RGB32);
-    background.fill(Qt::black);
+    QImage frame(m_width, m_height, QImage::Format_RGB32);
+    frame.fill(Qt::black);
 
-    QPainter painter(&background);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    QPainter painter(&frame);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
 
-    if (!desktopImage.isNull())
-        painter.drawImage(QRect(0, 0, m_width, m_height), desktopImage);
+    QFont font = painter.font();
+    font.setPixelSize(qMax(18, m_height / 22));
+    font.setBold(true);
+    painter.setFont(font);
+    painter.setPen(QColor(0xE6, 0xE6, 0xE6));
 
-    if (!cameraImage.isNull())
-    {
-        const QImage small = cameraImage.scaled(PIC_IN_PIC_WIDTH, PIC_IN_PIC_HEIGHT,
-                                               Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        const int margin = 20;
-        const int x = m_width - small.width() - margin;
-        const int y = m_height - small.height() - margin;
-        painter.drawImage(x, y, small);
-        painter.setPen(QPen(Qt::white, 3));
-        painter.drawRect(x, y, small.width() - 1, small.height() - 1);
-    }
-
+    painter.drawText(QRect(0, 0, m_width, m_height), Qt::AlignCenter,
+                     QStringLiteral("您的主播已离开~马上回来~"));
     painter.end();
-    return background;
+
+    return frame;
 }
 
 // RGB24 -> YUV420P, 返回缓冲区大小, 缓冲区由 av_malloc 分配(调用方负责 av_free)

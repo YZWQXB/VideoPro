@@ -22,9 +22,20 @@ public:
     explicit CameraWindow(QWidget *parent = nullptr);
     ~CameraWindow() override;
 
+signals:
+    /// 用户点了窗口的关闭按钮：主界面据此关闭摄像头并取消勾选
+    void SIG_closeRequested();
+
+public:
+    /// 显示并复位到屏幕左上角（主界面按状态调用，避免小窗跑到别处）
+    void showAtTopLeft();
+
 public slots:
     void slot_setImage(QImage img);
     void setCameraInfo(const QString &text);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     void moveToTopLeft();

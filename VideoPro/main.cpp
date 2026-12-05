@@ -3,6 +3,7 @@
 #include "net/netclient.h"
 #include "net/livepushclient.h"
 #include "videomenu.h"
+#include "live/camerawindow.h"
 #include "live/livewindow.h"
 
 #include <QApplication>
@@ -13,6 +14,7 @@
 #include <QSettings>
 #include <QStringList>
 #include <QPointer>
+#include <QCheckBox>
 #include <QTimer>
 
 #include <iostream>
@@ -138,7 +140,9 @@ int main(int argc, char *argv[])
                               || arg1 == QStringLiteral("--ws-auth-fail")
                               || arg1 == QStringLiteral("--play-close")
                               || arg1 == QStringLiteral("--try-login")
-                              || arg1 == QStringLiteral("--live"));
+                              || arg1 == QStringLiteral("--live")
+                              || arg1 == QStringLiteral("--live-states")
+                              || arg1 == QStringLiteral("--push-long"));
 
     if (shotLogin || shotRegister)
     {
@@ -311,6 +315,123 @@ int main(int argc, char *argv[])
     }
 
     // 调试用：--push <rtmpUrl> <png> 打开直播工作室、自动开播、5 秒后截图
+    // 调试用：--live-states <前缀> 自动遍历"桌面+摄像头 / 仅桌面 / 仅摄像头 / 离开"四种状态，
+    // 并在直播中验证三个开关是否可用。抓图供人工核对，同时把状态写进日志。
+    // 调试用：--push-long <url> <秒> 纯推流、不做任何切换，用于隔离服务端/编码链路问题
+    if (arg1 == QStringLiteral("--push-long"))
+    {
+        auto *live = new LiveWindow();
+        live->setStreamUrl(arg2);
+        live->show();
+        QTimer::singleShot(1500, live, [live]() {
+            if (auto *btn = live->findChild<QPushButton *>(QStringLiteral("pb_start")))
+                btn->click();
+        });
+        int sec = args.value(2).toInt();
+        if (sec <= 0)
+            sec = 20;
+        QTimer::singleShot(sec * 1000, live, []() { qApp->quit(); });
+        return a.exec();
+    }
+
+    if (arg1 == QStringLiteral("--live-states"))
+    {
+        auto *live = new LiveWindow();
+        live->setStreamUrl(arg2.isEmpty() ? QStringLiteral("rtmps://192.168.81.130:1936/live/dbg")
+                                          : arg2);
+        live->show();
+
+        // args 不含程序名：args[0]=--live-states, args[1]=URL, args[2]=截图前缀
+        const QString prefix = args.value(2);
+
+        qInfo("[states] start prefix=%s", qPrintable(prefix));
+        auto shot = [live, prefix](const QString &tag) {
+            qInfo("[states] shot %s", qPrintable(tag));
+            if (prefix.isEmpty())
+                return;
+            const QString path = QStringLiteral("%1_%2.png").arg(prefix, tag);
+            const bool ok = live->grab().save(path);
+            qInfo("[states] saved %s ok=%d", qPrintable(path), int(ok));
+        };
+        auto box = [live](const char *name) {
+            return live->findChild<QCheckBox *>(QString::fromLatin1(name));
+        };
+        auto setBox = [box](const char *name, bool on) {
+            if (auto *b = box(name))
+                b->setChecked(on);      // 触发 toggled，走真实业务逻辑
+        };
+
+        QTimer::singleShot(1200, live, [=]() {
+            setBox("cb_desktop", true);
+            setBox("cb_camera", true);
+        });
+        QTimer::singleShot(3200, live, [=]() { shot(QStringLiteral("1_desktop_camera")); });
+        QTimer::singleShot(3600, live, [=]() { setBox("cb_camera", false); });
+        QTimer::singleShot(4600, live, [=]() { shot(QStringLiteral("2_desktop_only")); });
+        QTimer::singleShot(5000, live, [=]() {
+            setBox("cb_camera", true);
+            setBox("cb_desktop", false);
+        });
+        QTimer::singleShot(6600, live, [=]() { shot(QStringLiteral("3_camera_only")); });
+        QTimer::singleShot(7000, live, [=]() { setBox("cb_camera", false); });
+        QTimer::singleShot(8000, live, [=]() { shot(QStringLiteral("4_away")); });
+
+        // 恢复桌面+摄像头，开播，验证直播中开关可用
+        QTimer::singleShot(8400, live, [=]() {
+            setBox("cb_desktop", true);
+            setBox("cb_camera", true);
+            if (auto *btn = live->findChild<QPushButton *>(QStringLiteral("pb_start")))
+                btn->click();
+        });
+        QTimer::singleShot(11500, live, [=]() {
+            if (auto *c = box("cb_camera"))
+                qInfo("[states] live: cameraBox enabled=%d checked=%d",
+                      int(c->isEnabled()), int(c->isChecked()));
+            if (auto *d = box("cb_desktop"))
+                qInfo("[states] live: desktopBox enabled=%d checked=%d",
+                      int(d->isEnabled()), int(d->isChecked()));
+            if (auto *a = box("cb_audio"))
+                qInfo("[states] live: audioBox enabled=%d checked=%d",
+                      int(a->isEnabled()), int(a->isChecked()));
+            shot(QStringLiteral("5_live_desktop_camera"));
+        });
+        QTimer::singleShot(12500, live, [=]() { setBox("cb_camera", false); });
+        QTimer::singleShot(14000, live, [=]() { shot(QStringLiteral("6_live_desktop_only")); });
+        QTimer::singleShot(14500, live, [=]() { setBox("cb_desktop", false); });
+        QTimer::singleShot(15500, live, [=]() { shot(QStringLiteral("7_live_away")); });
+
+        // 恢复桌面，验证"关掉摄像头小窗 = 关摄像头"
+        QTimer::singleShot(16500, live, [=]() {
+            setBox("cb_desktop", true);
+            setBox("cb_camera", true);
+        });
+        QTimer::singleShot(18000, live, [=]() {
+            for (QWidget *w : QApplication::topLevelWidgets())
+            {
+                if (auto *cw = qobject_cast<CameraWindow *>(w))
+                {
+                    qInfo("[states] closing camera window");
+                    cw->close();       // 走 closeEvent -> SIG_closeRequested
+                }
+            }
+        });
+        QTimer::singleShot(19000, live, [=]() {
+            if (auto *c = box("cb_camera"))
+                qInfo("[states] after window close: cameraBox checked=%d", int(c->isChecked()));
+            shot(QStringLiteral("8_after_window_close"));
+        });
+        // 直播中切声音：必须持续出帧（静音帧维持音画时间轴），不能卡流
+        QTimer::singleShot(20000, live, [=]() { setBox("cb_audio", false); });
+        QTimer::singleShot(24000, live, [=]() { setBox("cb_audio", true); });
+        QTimer::singleShot(26000, live, [=]() {
+            if (auto *a = box("cb_audio"))
+                qInfo("[states] audio toggled back: checked=%d", int(a->isChecked()));
+            shot(QStringLiteral("9_audio_toggled"));
+        });
+        QTimer::singleShot(29000, live, [=]() { qApp->quit(); });
+        return a.exec();
+    }
+
     if (arg1 == QStringLiteral("--push"))
     {
         auto *live = new LiveWindow();

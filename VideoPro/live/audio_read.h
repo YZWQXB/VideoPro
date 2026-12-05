@@ -39,6 +39,10 @@ public:
     /// 最近一次失败原因, 供界面提示
     QString lastError() const;
 
+    /// 静音：仍然按节奏投递静音帧，保证封装器的音画时间轴不断（否则会卡流）
+    void setMuted(bool muted);
+    bool isMuted() const { return m_muted; }
+
 signals:
     /// 一帧 FLTP 数据(8192 字节), 接收方负责释放
     void SIG_sendAudioFrameData(uint8_t *buffer, int buffer_size);
@@ -65,6 +69,7 @@ private:
     QByteArray m_pending;     // 还没凑满一帧的 PCM
     QString m_deviceName;     // 设备名
     QString m_lastError;      // 失败原因
+    bool    m_muted = false;  // 静音（仍出静音帧）
 };
 
 #endif // AUDIO_READ_H

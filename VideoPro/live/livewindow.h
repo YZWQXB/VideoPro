@@ -63,6 +63,8 @@ private slots:
     void on_cb_camera_toggled(bool checked);           // 摄像头开关
     void on_cb_desktop_toggled(bool checked);          // 桌面开关
     void on_cb_audio_toggled(bool checked);            // 声音开关
+    /// 摄像头小窗被用户关闭：等价于取消勾选"摄像头"
+    void onCameraWindowClosed();
     void on_cmb_cameraDevice_currentIndexChanged(int index); // 切换摄像头设备
     void on_cmb_audioDevice_currentIndexChanged(int index);  // 切换录音设备
 
@@ -78,6 +80,8 @@ private:
     void closeAudio();              // 释放录音设备
     void initAudioDevices();        // 列出录音设备
     void updateUiState();
+    /// 按"桌面/摄像头"组合决定左上角小窗是否显示
+    void syncCameraWindow();
     void setStatus(const QString &text);
     void refreshWindowTitle();
     void loadLastUrl();

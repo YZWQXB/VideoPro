@@ -98,8 +98,19 @@ QJsonObject issuePushTicket(qint64 uid)
     // 为什么把 token 塞进流名而不是 ?token=：
     // 本机 nginx-rtmp 不回传客户端的 args，回调里拿不到 query，
     // 嵌进流名（<stream>__<token>）任何 nginx 版本都能稳定解析。
+    // 推流入口可配置：rtmp/pushTls=1 走 RTMPS(1936，stunnel 终结 TLS)，
+    // 默认 0 走明文 RTMP(1935)。鉴权仍由流名里的 token 完成。
+    // 实测 stunnel 转发 RTMPS 时吞吐被卡在小几十 KB，直播会停在那不动，
+    // 所以默认用明文；需要加密时把 pushTls 改回 1 并确认 stunnel 链路。
+    const bool pushTls = Db::instance()
+            .configValue(QStringLiteral("rtmp/pushTls"), 0).toInt() != 0;
+    const QString pushScheme = pushTls ? QStringLiteral("rtmps") : QStringLiteral("rtmp");
+    const int pushPort = Db::instance()
+            .configValue(QStringLiteral("rtmp/pushPort"), pushTls ? 1936 : 1935).toInt();
+
     out.insert(QStringLiteral("pushUrl"),
-               QStringLiteral("rtmps://%1:1936/live/%2__%3").arg(host, stream, pushToken));
+               QStringLiteral("%1://%2:%3/live/%4__%5")
+               .arg(pushScheme, host).arg(pushPort).arg(stream, pushToken));
     return out;
 }
 

@@ -170,6 +170,7 @@ private:
     int64_t m_audioPts;    // 音频已写到的位置(ms)
     qint64 m_frameCount;   // 已推送视频帧数
     qint64 m_audioFrameCount; // 已推送音频帧数
+
 };
 
 #endif // SAVEVIDEOFILETHREAD_H

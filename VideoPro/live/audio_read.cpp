@@ -150,6 +150,11 @@ void Audio_Read::UnInit()
 }
 
 // ==================== 定时把设备缓冲读空并切帧 ====================
+void Audio_Read::setMuted(bool muted)
+{
+    m_muted = muted;
+}
+
 void Audio_Read::slot_readMore()
 {
     if (!isOpen())
@@ -172,8 +177,19 @@ void Audio_Read::slot_readMore()
     // 只按完整的 1024 个采样点投递, 零头留在 m_pending 里等下一次
     while (m_pending.size() >= frameBytes)
     {
-        emitOneFrame(reinterpret_cast<const uint8_t *>(m_pending.constData()),
-                     AAC_FRAME_SAMPLES);
+        if (m_muted)
+        {
+            // 静音：投递等长的零数据而不是"什么都不发"。
+            // 不发会导致编码器音频时间轴停住，封装器等音频、整个直播卡住。
+            const QByteArray silence(frameBytes, '\0');
+            emitOneFrame(reinterpret_cast<const uint8_t *>(silence.constData()),
+                         AAC_FRAME_SAMPLES);
+        }
+        else
+        {
+            emitOneFrame(reinterpret_cast<const uint8_t *>(m_pending.constData()),
+                         AAC_FRAME_SAMPLES);
+        }
         m_pending.remove(0, frameBytes);
     }
 

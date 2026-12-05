@@ -2,6 +2,7 @@
 
 #include <QMutexLocker>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDebug>
 
 #include <cstdlib>
@@ -302,6 +303,7 @@ void SaveVideoFileThread::run()
 
     Q_EMIT SIG_recordStarted(m_avFormat.fileName);
 
+
     for (;;)
     {
         if (m_isStop && videoQueueEmpty() && audioQueueEmpty())
@@ -450,7 +452,10 @@ bool SaveVideoFileThread::openOutput()
         AVDictionary *ioOpts = nullptr;
         if (isNetworkTarget)
         {
-            av_dict_set(&ioOpts, "rw_timeout", "5000000", 0); // 连接/读写超时 5 秒
+            // 不能设读写超时：推流方向服务端基本不回数据，
+            // 读侧静默 5 秒就会判定超时并断开（实测每次直播 5 秒必断）。
+            // 链路卡死改由上层写看门狗（8 秒无成功写入）检测。
+            av_dict_set(&ioOpts, "rw_timeout", "0", 0);
             // RTMPS 走自签证书：跳过证书链校验（换成正规证书后应删掉这行）
             if (target.startsWith("rtmps://"))
                 av_dict_set(&ioOpts, "tls_verify", "0", 0);
@@ -778,8 +783,16 @@ int SaveVideoFileThread::write_frame(AVFormatContext *fmt_ctx, AVCodecContext *c
             pts = av_rescale_q(ost->next_pts, c->time_base, ms_base);
         }
 
-        if (av_interleaved_write_frame(fmt_ctx, pkt) < 0)
+        const int werr = av_interleaved_write_frame(fmt_ctx, pkt);
+        if (werr < 0)
         {
+            if (m_writeFailures == 0)
+            {
+                char eb[AV_ERROR_MAX_STRING_SIZE] = {0};
+                av_strerror(werr, eb, sizeof(eb));
+                qWarning("[push] 写帧失败 err=%d (%s) stream=%d size=%d",
+                         werr, eb, pkt->stream_index, pkt->size);
+            }
             // 连续失败说明链路断了：报一次错并退出循环，交给上层换票重连。
             // （原来每帧都发一次信号，既刷屏又拿不到"断流"这个明确时机）
             if (++m_writeFailures >= 3)

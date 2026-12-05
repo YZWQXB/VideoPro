@@ -1,6 +1,7 @@
 #include "camerawindow.h"
 #include "ui_camerawindow.h"
 
+#include <QCloseEvent>
 #include <QGuiApplication>
 #include <QScreen>
 #include "myopenglwidget.h"
@@ -22,6 +23,14 @@ CameraWindow::~CameraWindow()
     delete ui;
 }
 
+void CameraWindow::closeEvent(QCloseEvent *event)
+{
+    // 不真关窗口：先通知主界面"用户要关摄像头"，
+    // 主界面会取消勾选并调用 closeCamera()，再由它统一隐藏本窗口。
+    Q_EMIT SIG_closeRequested();
+    event->ignore();
+}
+
 // 初始化位置: 屏幕左上角
 void CameraWindow::moveToTopLeft()
 {
@@ -30,6 +39,13 @@ void CameraWindow::moveToTopLeft()
         topLeft = screen->availableGeometry().topLeft();
 
     move(topLeft);
+}
+
+void CameraWindow::showAtTopLeft()
+{
+    moveToTopLeft();
+    show();
+    raise();
 }
 
 void CameraWindow::slot_setImage(QImage img)

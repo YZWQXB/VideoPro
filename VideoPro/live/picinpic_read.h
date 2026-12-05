@@ -51,15 +51,15 @@ private:
     QImage grabDesktopImage();                                       // 抓取桌面画面
     QImage fitToFrame(const QImage &image);                          // 等比铺满 + 居中裁剪到输出尺寸
     int ImageToYuvBuffer(QImage &image, uint8_t **buffer);           // RGB24 -> YUV420P
-    QImage composePictureInPicture(const QImage &desktopImage,
-                                   const QImage &cameraImage);       // 桌面 + 摄像头小窗
+    QImage composeAwayFrame();                                        // 离开状态：黑屏 + 提示文字
 
     cv::VideoCapture m_cap; // opencv 采集摄像头对象
     QTimer *m_timer;        // 定时器
     int m_width;
     int m_height;
-    bool m_pip;             // 画中画开关
+    bool m_pip;             // 画中画开关（已不再往画面里叠小窗，保留接口）
     bool m_desktopOn;       // 是否采集桌面
+    QImage m_lastDesktop;   // 上一次成功的桌面帧：抓取瞬时失败时复用，避免闪黑
     QMutex m_capMutex;      // 保护摄像头句柄
 };
 

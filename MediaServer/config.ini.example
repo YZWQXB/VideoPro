@@ -32,6 +32,9 @@ pushTicketMinutes=10
 # 断流重连宽限期（分钟）：编码器掉线后在这段时间内用同一张票重连仍然放行，
 # 超过则必须重新取票。设 0 表示严格一次性（断流即不可续推）。
 reconnectGraceMinutes=5
+# 推流入口：1=RTMPS(1936, stunnel 终结 TLS)，0=明文 RTMP(1935)
+# 实测 stunnel 转发 RTMPS 吞吐异常（直播卡住），默认用明文
+pushTls=0
 
 # 直播录像保留策略：每小时扫一次，删除超过 keepDays 天的 flv
 [record]

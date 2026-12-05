@@ -89,7 +89,11 @@ def test_login_issues_ticket():
     assert stream.startswith("u"), "流名应以 u 开头: %r" % stream
     assert stream != "u1_videopro-live-2026", "流名不能还是固定字符串"
     assert len(stream) > 10, "流名应带随机段，太短: %r" % stream
-    assert r["pushUrl"].startswith("rtmps://"), "推流地址应走 RTMPS: %r" % r["pushUrl"]
+    # 推流入口可配置：rtmp/pushTls=1 走 RTMPS(1936)，默认 RTMP(1935)。
+    # 这里只校验地址形态与 token，具体协议由服务端配置决定。
+    assert r["pushUrl"].startswith(("rtmp://", "rtmps://")), \
+        "推流地址协议异常: %r" % r["pushUrl"]
+    assert "__" in r["pushUrl"], "推流地址应内嵌 token: %r" % r["pushUrl"]
     assert stream in r["pushUrl"], "pushUrl 必须包含 pushStream"
     assert r["pushToken"] in r["pushUrl"], "pushUrl 必须带 token"
     assert "?" not in r["pushUrl"], "token 应嵌在流名里，而不是 query"

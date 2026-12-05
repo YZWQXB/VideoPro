@@ -49,7 +49,9 @@ LiveWindow::LiveWindow(QWidget *parent)
 
     // ---- 独立摄像头窗口: 初始化在屏幕左上角 ----
     m_cameraWindow = new CameraWindow();
-    m_cameraWindow->show();
+    connect(m_cameraWindow, &CameraWindow::SIG_closeRequested,
+            this, &LiveWindow::onCameraWindowClosed);
+    // 初始不显示：只有勾选摄像头且桌面同时开启时才需要小窗
 
     // ---- 采集 -> 界面 ----
     connect(m_capture, SIGNAL(SIG_sendVideoFrame(QImage)),
@@ -261,7 +263,10 @@ void LiveWindow::closeCamera()
 {
     m_capture->slot_closeVideo();
     if (m_cameraWindow != nullptr)
+    {
         m_cameraWindow->setCameraInfo(QStringLiteral("摄像头已关闭"));
+        m_cameraWindow->hide();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -318,7 +323,25 @@ void LiveWindow::closeAudio()
 void LiveWindow::on_cb_audio_toggled(bool checked)
 {
     if (m_living)
+    {
+        // 直播中不重建音频轨（编码器已按开播时的配置建好），只切静音：
+        // 关掉时继续投递静音帧，保证封装器的音画时间轴不被打断（否则会卡流）。
+        if (checked && !m_audio->isOpen())
+        {
+            if (!openAudio())
+            {
+                QMessageBox::warning(this, QStringLiteral("提示"),
+                                     QStringLiteral("打开录音设备失败：%1")
+                                     .arg(m_audio->lastError()));
+                QSignalBlocker blocker(ui->cb_audio);
+                ui->cb_audio->setChecked(false);
+                return;
+            }
+        }
+        m_audio->setMuted(!checked);
+        updateUiState();
         return;
+    }
 
     if (checked)
     {
@@ -327,7 +350,12 @@ void LiveWindow::on_cb_audio_toggled(bool checked)
             QMessageBox::warning(this, QStringLiteral("提示"),
                                  QStringLiteral("打开录音设备失败：%1")
                                  .arg(m_audio->lastError()));
+            QSignalBlocker blocker(ui->cb_audio);
             ui->cb_audio->setChecked(false);
+        }
+        else
+        {
+            m_audio->setMuted(false);
         }
     }
     else
@@ -356,15 +384,13 @@ void LiveWindow::on_cmb_audioDevice_currentIndexChanged(int index)
 
 void LiveWindow::on_cb_camera_toggled(bool checked)
 {
-    if (m_living)
-        return;
-
     if (checked)
     {
         if (!openCamera(m_deviceIndex))
         {
             QMessageBox::warning(this, QStringLiteral("提示"),
                                  QStringLiteral("摄像头打开失败，请检查设备是否被其他程序占用"));
+            QSignalBlocker blocker(ui->cb_camera);
             ui->cb_camera->setChecked(false);
         }
     }
@@ -373,12 +399,43 @@ void LiveWindow::on_cb_camera_toggled(bool checked)
         closeCamera();
     }
 
+    syncCameraWindow();
     updateUiState();
+}
+
+void LiveWindow::onCameraWindowClosed()
+{
+    // 用户点小窗的关闭按钮 = 关摄像头：勾选状态要同步，否则下次开播又自动打开
+    {
+        QSignalBlocker blocker(ui->cb_camera);
+        ui->cb_camera->setChecked(false);
+    }
+    closeCamera();
+    syncCameraWindow();
+    updateUiState();
+}
+
+void LiveWindow::syncCameraWindow()
+{
+    if (m_cameraWindow == nullptr)
+        return;
+
+    const bool cameraOn = ui->cb_camera->isChecked() && m_capture->isOpened();
+    const bool desktopOn = ui->cb_desktop->isChecked();
+
+    // 只有"桌面 + 摄像头"才显示左上角小窗：
+    // 桌面关掉时摄像头直接当主画面，不需要小窗；两者都关是"离开"状态。
+    const bool shouldShow = cameraOn && desktopOn;
+    if (shouldShow)
+        m_cameraWindow->showAtTopLeft();
+    else
+        m_cameraWindow->hide();
 }
 
 void LiveWindow::on_cb_desktop_toggled(bool checked)
 {
     m_capture->setDesktopEnabled(checked);
+    syncCameraWindow();
 }
 
 void LiveWindow::on_cmb_cameraDevice_currentIndexChanged(int index)
@@ -484,8 +541,12 @@ void LiveWindow::startPushWithUrl(const QString &url)
     format.height = size.height();
     format.frameRate = FRAME_RATE;
     format.isContainVideo = true;
-    format.isContainAudio = ui->cb_audio->isChecked() && ui->cb_audio->isEnabled()
-            && m_audio->isOpen();
+    // 只要有录音设备就把音频轨建进编码器：
+    // 否则直播中打开"声音"无法补轨（编码器配置不能中途改）。
+    if (m_hasAudioDevice && !m_audio->isOpen())
+        openAudio();
+    m_audio->setMuted(!(ui->cb_audio->isChecked() && m_audio->isOpen()));
+    format.isContainAudio = m_hasAudioDevice && m_audio->isOpen();
 
     qInfo("[live] startPushWithUrl %s", qPrintable(url));
     m_living = true;
@@ -601,14 +662,15 @@ void LiveWindow::updateUiState()
     ui->pb_start->setEnabled(!m_living);
     ui->pb_end->setEnabled(m_living);
 
-    // 开播后锁住画面源/声音源与地址, 避免中途改配置导致画面与推流不一致
+    // 地址与设备选择在直播中锁住（换设备要重建采集/编码，风险高）；
+    // 但"摄像头 / 桌面 / 声音"三个开关必须允许实时切换。
     ui->le_url->setEnabled(!m_living);
     ui->pb_setUrl->setEnabled(!m_living);
-    ui->cb_camera->setEnabled(!m_living);
-    ui->cb_desktop->setEnabled(!m_living);
     ui->cmb_cameraDevice->setEnabled(!m_living);
-    ui->cb_audio->setEnabled(!m_living && m_hasAudioDevice);
     ui->cmb_audioDevice->setEnabled(!m_living && m_hasAudioDevice);
+    ui->cb_camera->setEnabled(true);
+    ui->cb_desktop->setEnabled(true);
+    ui->cb_audio->setEnabled(m_hasAudioDevice);
 
     refreshWindowTitle();
 }
