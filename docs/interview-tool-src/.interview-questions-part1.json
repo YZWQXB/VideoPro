@@ -1,0 +1,1652 @@
+[
+  {
+    "id": "B01",
+    "cat": "基础理解",
+    "level": 1,
+    "title": "用 3 分钟介绍这个项目",
+    "ref": "这是自研的音视频平台，分客户端与服务端两体。客户端是 Qt 5.12 Widgets 桌面端（Windows），核心能力是视频播放、直播推流、本地媒体库管理；服务端是 Qt 5.15 控制台程序（Linux VM），负责账号、视频元数据、分片上传接收、直播房间状态。媒体分发不经过业务进程：点播由服务端调用 ffmpeg 预切 HLS 切片，直播由 nginx-rtmp 边收流边切，两者都通过 nginx 的 80/443 对外提供。通信分三条通道：TCP 9000 承载控制面业务（自研 6 字节头二进制分帧 + JSON body），WebSocket 8082 推直播房间事件，RTMP(S) 推流 + HTTP(S) 拉流。整个系统是教学/学习定位的完整闭环实现，不是玩具 demo。",
+    "keypoints": [
+      {
+        "w": 2,
+        "must": [
+          "双主体",
+          "客户端",
+          "服务端"
+        ],
+        "tip": "点出客户端与服务端两个进程"
+      },
+      {
+        "w": 2,
+        "must": [
+          "Qt"
+        ],
+        "tip": "点出技术栈 Qt（客户端 5.12 / 服务端 5.15）"
+      },
+      {
+        "w": 3,
+        "must": [
+          "TCP",
+          "9000"
+        ],
+        "tip": "说出控制面走自研 TCP 9000"
+      },
+      {
+        "w": 2,
+        "must": [
+          "nginx"
+        ],
+        "tip": "媒体分发由 nginx 承担，不进业务进程"
+      },
+      {
+        "w": 2,
+        "must": [
+          "HLS"
+        ],
+        "tip": "点播/直播都落到 HLS"
+      },
+      {
+        "w": 3,
+        "must": [
+          "分片",
+          "上传"
+        ],
+        "tip": "说出分片上传这一核心链路"
+      }
+    ],
+    "followups": [
+      "为什么业务进程不直接传视频文件？",
+      "控制面和数据面为什么要拆开？",
+      "这个项目的定位是生产系统还是学习项目？"
+    ],
+    "highlight": "能用一句话说清\"控制面走 TCP 9000、数据面走 nginx HTTP/HLS\"，并主动区分点播链路与直播链路",
+    "blind": "项目规模、团队规模、真实用户量没有可公开数据，不要编造",
+    "todo": [
+      "准备一句话项目定位",
+      "背熟三条通道的分工"
+    ],
+    "pending": []
+  },
+  {
+    "id": "B02",
+    "cat": "基础理解",
+    "level": 1,
+    "title": "客户端与服务端分别用哪些技术栈？为什么这样选",
+    "ref": "客户端：Qt 5.12 Widgets（Windows，MinGW 32 位）+ FFmpeg 4.2.2（libavcodec/avformat/libswscale/libswresample/libavdevice）+ OpenCV 4.2.0（只用 core/imgproc/videoio）+ SDL2 2.0.10（渲染与混音）+ SQLite（本地媒体库）。服务端：Qt 5.15 Core/Network/SQL/WebSockets（无 GUI，.pro 里 QT -= gui）+ MySQL 8.0 + 文件系统存媒体 + 外部 ffmpeg/ffprobe CLI。选型逻辑：Qt 的事件循环天然适合单线程高 IO 的 IM/业务服务；FFmpeg 是不自研编解码器的唯一现实选择；OpenCV 只用三个模块做摄像头采集；SQLite 是本地离线场景零部署成本的选择。",
+    "keypoints": [
+      {
+        "w": 2,
+        "must": [
+          "Qt"
+        ],
+        "tip": "点出 Qt 且区分客户端/服务端版本"
+      },
+      {
+        "w": 2,
+        "must": [
+          "FFmpeg"
+        ],
+        "tip": "点出 FFmpeg 负责编解码"
+      },
+      {
+        "w": 1,
+        "must": [
+          "OpenCV"
+        ],
+        "tip": "点出 OpenCV 且说明只用于采集"
+      },
+      {
+        "w": 1,
+        "must": [
+          "SDL"
+        ],
+        "tip": "点出 SDL2 负责渲染/混音"
+      },
+      {
+        "w": 2,
+        "must": [
+          "MySQL"
+        ],
+        "tip": "服务端用 MySQL"
+      },
+      {
+        "w": 2,
+        "must": [
+          "SQLite"
+        ],
+        "tip": "客户端本地用 SQLite"
+      },
+      {
+        "w": 3,
+        "must": [
+          "选型",
+          "理由",
+          "为什么",
+          "因为",
+          "考虑",
+          "场景"
+        ],
+        "tip": "必须给出选型理由，不只罗列"
+      }
+    ],
+    "followups": [
+      "为什么不用现成的流媒体服务器 SRS？",
+      "为什么服务端不编译 OpenCV？",
+      "Qt 5.12 和 5.15 版本差在哪里，为什么不统一？"
+    ],
+    "highlight": "每个组件都配一句\"为什么\"，且能说出取舍代价（如 PBKDF2 抗 GPU 最弱是零依赖换来的）",
+    "blind": "团队规模、是否有其他成员贡献，不要虚构",
+    "todo": [
+      "整理一张技术栈选型理由表"
+    ],
+    "pending": [
+      "SRS 对比结论是项目自己的判断，面试时说明这是个人分析而非团队共识"
+    ]
+  },
+  {
+    "id": "B03",
+    "cat": "基础理解",
+    "level": 1,
+    "title": "数据模型是怎样的？有哪些核心表",
+    "ref": "MySQL videopro 库 6 张表：user（id/phone/pwd_hash/pwd_salt/nick/avatar）、session_token（token 主键、uid、expire_at，FK→user 级联删除）、video（id/uid/title/cover/category/duration/raw_path/hls_url/status/views，status: 0 待转码 1 可播放 2 转码失败，索引 idx_status_created 与 idx_uid）、favorite（uid+vid 联合主键，双 FK 级联）、watch_history（uid+vid 联合主键 + position 秒 + updated_at，idx_uid_time）、upload_task（upload_id UUID 主键、chunk_total/chunk_done、status）、push_ticket（stream_name 唯一键、push_token、expire_at、used/used_at/last_publish_at）。外键统一 ON DELETE CASCADE，靠 InnoDB 保证。客户端另有独立 SQLite local_video 表（path 主键/title/duration/size/mtime/progress），与服务端数据完全隔离。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "user",
+          "session_token",
+          "video",
+          "favorite",
+          "watch_history",
+          "upload_task",
+          "push_ticket"
+        ],
+        "tip": "能列出 7 张服务端表名",
+        "exact": "至少说对 5 张表名"
+      },
+      {
+        "w": 2,
+        "must": [
+          "status"
+        ],
+        "tip": "说出 video.status 三态语义（0待转码/1可播放/2失败）"
+      },
+      {
+        "w": 2,
+        "must": [
+          "upload_task",
+          "chunk_done"
+        ],
+        "tip": "说出 upload_task 记录分片进度"
+      },
+      {
+        "w": 2,
+        "must": [
+          "push_ticket",
+          "used"
+        ],
+        "tip": "说出 push_ticket 一次性票据"
+      },
+      {
+        "w": 1,
+        "must": [
+          "SQLite",
+          "local_video"
+        ],
+        "tip": "区分客户端本地 SQLite 与服务端 MySQL"
+      },
+      {
+        "w": 2,
+        "must": [
+          "外键",
+          "级联",
+          "CASCADE",
+          "索引",
+          "KEY"
+        ],
+        "tip": "说出级联删除或索引设计"
+      }
+    ],
+    "followups": [
+      "为什么 favorite 用 (uid,vid) 联合主键而不是自增 id？",
+      "session_token 的 expire_at 是怎么清理的？",
+      "表多了以后怎么分库？"
+    ],
+    "highlight": "能主动说出\"视频状态机三态\"和\"推流票据一次性\"这两个模型",
+    "blind": "生产环境数据量、真实 DAU，不要编造",
+    "todo": [
+      "默写 7 张表与关键字段"
+    ],
+    "pending": []
+  },
+  {
+    "id": "B04",
+    "cat": "基础理解",
+    "level": 2,
+    "title": "这个项目的核心业务链路有哪几条？",
+    "ref": "四条主链路：(1) 登录鉴权链：LoadLogin → NetClient(C2S_LOGIN) → TCP 9000 → ClientSession 解帧 → Router → AuthHandler → PBKDF2 校验 → session_token 下发；(2) 点播播放链：VideoMenu → Dialog.playMedia(hlsUrl) → VideoPlayer → FFmpeg hls demuxer 自动拉 m3u8 与 .ts → SDL 渲染，同时上报 reportView/reportHistory；(3) 分片上传转码链：UploadManager 串行分片（1MiB/片）→ C2S_UPLOAD_INIT/CHUNK/FINISH → UploadHandler 合并归档 → video 表入库 → Transcoder 队列 → ffmpeg CLI 切 HLS → 回写 status=1/hls_url → 抽帧封面；(4) 直播推流链：LiveWindow → PicInPic_Read 采集 + Audio_Read 采集 → SaveVideoFileThread 编码 → RTMP 推 nginx-rtmp → on_publish 回调 AuthHttp:8081 校验一次性票据 → 放行后 nginx 切 HLS → LiveRegistry 记房间 → LivePushServer 广播 → 客户端直播广场更新。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "登录",
+          "鉴权",
+          "token"
+        ],
+        "tip": "说出登录鉴权链"
+      },
+      {
+        "w": 3,
+        "must": [
+          "上传",
+          "转码",
+          "HLS"
+        ],
+        "tip": "说出分片上传→转码链"
+      },
+      {
+        "w": 3,
+        "must": [
+          "推流",
+          "nginx",
+          "鉴权"
+        ],
+        "tip": "说出直播推流链含 nginx 鉴权回调"
+      },
+      {
+        "w": 2,
+        "must": [
+          "播放",
+          "HLS",
+          "m3u8"
+        ],
+        "tip": "说出点播播放链"
+      },
+      {
+        "w": 2,
+        "must": [
+          "LivePushServer",
+          "WebSocket",
+          "8082"
+        ],
+        "tip": "直播状态靠 WS 推送而非轮询"
+      }
+    ],
+    "followups": [
+      "四条链路里哪条最复杂？哪条最容易出线上问题？",
+      "如果让你先讲一条，你选哪条，为什么？"
+    ],
+    "highlight": "能画出来并说清每条链路的\"入口→出口\"与失败处理点",
+    "blind": "不要把学习笔记里的说法当成团队实际讨论记录",
+    "todo": [
+      "手绘四条链路图"
+    ],
+    "pending": []
+  },
+  {
+    "id": "M01",
+    "cat": "模块与流程",
+    "level": 2,
+    "title": "服务端一条 TCP 请求的完整处理链路",
+    "ref": "Server(QTcpServer) listen 0.0.0.0:9000 → incomingConnection 把 socket 交给 ClientSession（会话接管生命周期）→ ClientSession::onReadyRead 把字节喂给 vp::FrameDecoder::feed() 解帧（增量缓冲，处理粘包/半包）→ 逐帧调 router::dispatch(frame, this) → Router 查 handlerTable（23 条命令的静态 QHash<quint16, Handler>）→ 校验 body 是否合法 JSON（UPLOAD_CHUNK 例外，其 body 是\"JSON头\n二进制\"）→ 调对应 handler → handler 通过 router::requireAuth 校验 token（60 秒会话级缓存优先，否则查 session_token）→ 查库 → router::reply 回包（响应码 = 请求码 |0x8000）→ ClientSession::sendRaw 编码写回 socket。解帧器一旦报非法帧长度，连接直接断开（该连接已不可信）。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "Server",
+          "ClientSession",
+          "Router"
+        ],
+        "tip": "点出这三层接入链路"
+      },
+      {
+        "w": 3,
+        "must": [
+          "FrameDecoder",
+          "解帧",
+          "分帧"
+        ],
+        "tip": "点出解帧环节"
+      },
+      {
+        "w": 3,
+        "must": [
+          "handler",
+          "命令",
+          "dispatch",
+          "handlerTable"
+        ],
+        "tip": "点出命令分发表"
+      },
+      {
+        "w": 2,
+        "must": [
+          "requireAuth",
+          "token"
+        ],
+        "tip": "点出鉴权位置"
+      },
+      {
+        "w": 2,
+        "must": [
+          "0x8000"
+        ],
+        "tip": "说出响应码 = 请求码|0x8000 的约定"
+      },
+      {
+        "w": 2,
+        "must": [
+          "单线程",
+          "事件循环"
+        ],
+        "tip": "点出单线程事件驱动"
+      },
+      {
+        "w": 1,
+        "must": [
+          "断开",
+          "disconnect",
+          "非法",
+          "帧长度"
+        ],
+        "tip": "提到非法帧长度断连这一防御"
+      }
+    ],
+    "followups": [
+      "为什么 handlerTable 用函数指针而不是虚函数？",
+      "requireAuth 的 60 秒缓存有什么风险？",
+      "解帧器报错误后能不能复用？"
+    ],
+    "highlight": "主动提到\"协议错误直接断连\"和\"token 会话级缓存\"两个细节",
+    "blind": "QPS/在线连接数的实时数字不要瞎报",
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "M02",
+    "cat": "模块与流程",
+    "level": 2,
+    "title": "分片上传的完整流程与断点续传如何闭环",
+    "ref": "客户端 UploadManager 串行分片：1MiB 一片（与服务端默认值一致），一片一个 ACK，形成天然背压。协议三段：INIT（上传名+总大小+分片大小+标题+分类）→ CHUNK（body 是\"JSON 头 + \\n + 原始二进制\"，走 encodeRawFrame 不做 JSON 序列化）→ FINISH。服务端：INIT 校验文件名/大小/分类白名单/剩余磁盘 ≥2GiB，按 uploadId+uid+status=0 查 upload_task 判断续传（返回 chunkTotal 与已完成的 chunkDone）。CHUNK 校验分片长度与声明一致、分片序号连续（index<chunkDone 幂等返回，index>chunkDone 拒绝），写 .part 文件并 UPDATE chunk_done+1。FINISH 校验 chunkDone==chunkTotal，合并成最终文件、归档到 categories/<分类>/ 目录、写 video 表（status=0 待转码）、触发 Transcoder。断线后新连接 INIT 用同一个 uploadId 可复用已完成分片。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "INIT",
+          "CHUNK",
+          "FINISH",
+          "init",
+          "chunk",
+          "finish"
+        ],
+        "tip": "说出三段式协议"
+      },
+      {
+        "w": 3,
+        "must": [
+          "ACK",
+          "背压",
+          "串行"
+        ],
+        "tip": "点出串行一片一 ACK 的背压设计"
+      },
+      {
+        "w": 2,
+        "must": [
+          "chunkDone",
+          "断点",
+          "续传"
+        ],
+        "tip": "说出续传靠 chunkDone"
+      },
+      {
+        "w": 2,
+        "must": [
+          "校验",
+          "顺序",
+          "连续"
+        ],
+        "tip": "说出分片序号连续性校验"
+      },
+      {
+        "w": 3,
+        "must": [
+          "encodeRawFrame",
+          "二进制",
+          "原始"
+        ],
+        "tip": "指出分片 body 是二进制不能过 JSON"
+      },
+      {
+        "w": 2,
+        "must": [
+          "合并",
+          "归档",
+          "categories"
+        ],
+        "tip": "说出 FINISH 合并归档"
+      },
+      {
+        "w": 2,
+        "must": [
+          "分类",
+          "白名单",
+          "isValid"
+        ],
+        "tip": "说出分类白名单校验"
+      }
+    ],
+    "followups": [
+      "为什么分片大小固定 1MiB？上限 2MiB 是怎么定的？",
+      "一个分片写一半断电，.part 文件怎么处理？",
+      "多端同时上传同一个文件会怎样？"
+    ],
+    "highlight": "能说出\"序列���不连续直接拒绝\"和\"分类白名单防目录穿越\"两个反例",
+    "blind": "真实上传并发量、文件平均大小无公开数据",
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "M03",
+    "cat": "模块与流程",
+    "level": 2,
+    "title": "直播推流到观众观看的完整链路",
+    "ref": "主播端：LiveWindow 编排 PicInPic_Read（桌面 grabWindow + OpenCV 摄像头 + 画中画合成 → YUV420P 裸数据）与 Audio_Read（QAudioInput 44.1kHz/双声道/s16 → swr 转 FLTP），裸数据用 Qt::DirectConnection 直连 SaveVideoFileThread；该线程做双队列稳帧（视频队列上限 30 帧、音频 50 帧，满了丢最旧帧）、FFmpeg 编码 H.264+AAC、FLV 封装、avio_open2 连 rtmp://… 推流。服务端：nginx-rtmp 的 application live 配 on_publish http://127.0.0.1:8081/publish，nginx 先挂起不收流，同步 POST 回调；AuthHttp 拆流名中的 __token，查 push_ticket，校验 used=0 且未过期，crypto::safeEquals 定长比对，然后 UPDATE …SET used=1 WHERE used=0 原子占位（影响行数≠1 就 403）；返回 200 才真正收流，nginx 边收边切 HLS（hls_fragment 3 / playlist_length 30）并 record all 录像；on_publish_done 回调 /unpublish 移除房间。房间状态：AuthHttp 写 LiveRegistry（内存 QHash），LivePushServer 在 8082 用 WebSocket 广播 snapshot/live_started/live_stopped/viewers。观众端：LivePushClient 收到事件后卡片更新，点播播放器同一套 VideoPlayer 通过 https 拉 /live-hls/<流名>.m3u8 播放。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "on_publish",
+          "8081",
+          "AuthHttp"
+        ],
+        "tip": "点出 nginx 回调本机 8081 鉴权"
+      },
+      {
+        "w": 3,
+        "must": [
+          "push_ticket",
+          "一次性",
+          "used"
+        ],
+        "tip": "说出一次性票据 + 原子占位"
+      },
+      {
+        "w": 2,
+        "must": [
+          "回环",
+          "127.0.0.1",
+          "LocalHost"
+        ],
+        "tip": "点出鉴权接口只绑回环"
+      },
+      {
+        "w": 2,
+        "must": [
+          "LiveRegistry",
+          "内存"
+        ],
+        "tip": "说出房间表在内存"
+      },
+      {
+        "w": 2,
+        "must": [
+          "WebSocket",
+          "8082",
+          "广播"
+        ],
+        "tip": "房间事件走 WS 广播"
+      },
+      {
+        "w": 2,
+        "must": [
+          "hls",
+          "m3u8",
+          "livehls"
+        ],
+        "tip": "直播切片独立目录 livehls"
+      },
+      {
+        "w": 2,
+        "must": [
+          "DirectConnection",
+          "YUV420P",
+          "FLTP"
+        ],
+        "tip": "采集与编码的交接方式"
+      },
+      {
+        "w": 1,
+        "must": [
+          "稳帧",
+          "丢帧",
+          "队列"
+        ],
+        "tip": "说出编码前双队列稳帧"
+      }
+    ],
+    "followups": [
+      "nginx 收流前为什么要先问业务层？",
+      "同一个票据被两个客户端同时推会怎样？",
+      "直播 HLS 延迟有多少？为什么？"
+    ],
+    "highlight": "能说清\"nginx 管流量、应用管逻辑、HTTP 状态码做协议\"这个分工，并解释回环绑定这一防线的意义",
+    "blind": "现场是否启用 RTMPS 需按部署机 nginx/stunnel 实际配置确认，不能断言",
+    "todo": [],
+    "pending": [
+      "部署现场 RTMPS 是否启用 = 待确认"
+    ]
+  },
+  {
+    "id": "M04",
+    "cat": "模块与流程",
+    "level": 2,
+    "title": "客户端播放器的工作线程模型",
+    "ref": "VideoPlayer 继承 QThread，内部有三条执行路径：(1) 读线程（run()）只解封装不解码——avformat_open_input → find_stream_info → find_stream_index → av_read_frame 循环，按 stream_index 投进 videoq/audioq；队列水位限制音频 512KB、视频 4MB，满了 SDL_Delay(10) 暂停读取，但 seek_req 时必须放行；av_read_frame 返回 <0 不立刻判结束（seek 打断要重试，连续失败攒到 DelayCount>=40 约 2 秒才置 readFinished，且线程不退出继续轮询），这是 HLS 分片边界\"假 EOF\"的处理。(2) 视频解码线程（SDL_CreateThread 跑 video_thread）解码后 sws 缩放转 RGB32，emit SIG_getOneImage(QImage) 交 UI 线程渲染到 MyOpenGLWidget。(3) SDL 音频回调线程按 SDL_AudioSpec 拉取 audio_buf 做混音输出。PacketQueue 是 SDL mutex + cond 实现的经典生产者消费者。初始化顺序固定：avformat_alloc_context → 设中断回调与 0.5s 超时 → open_input → find_stream_info → find_stream_index → avcodec_find_decoder/open2 → 建两个队列 → 开 SDL 音频设备 → 起视频线程 → 进入读循环。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "读线程",
+          "解封装",
+          "av_read_frame"
+        ],
+        "tip": "点出读线程只解封装"
+      },
+      {
+        "w": 3,
+        "must": [
+          "video_thread",
+          "解码线程",
+          "SDL_CreateThread"
+        ],
+        "tip": "点出独立视频解码线程"
+      },
+      {
+        "w": 3,
+        "must": [
+          "PacketQueue",
+          "生产",
+          "消费",
+          "队列"
+        ],
+        "tip": "点出 PacketQueue 生产者消费者"
+      },
+      {
+        "w": 2,
+        "must": [
+          "SIG_getOneImage",
+          "QImage"
+        ],
+        "tip": "帧通过信号跨线程交 UI"
+      },
+      {
+        "w": 2,
+        "must": [
+          "假 EOF",
+          "DelayCount",
+          "40"
+        ],
+        "tip": "点出假 EOF 阈值处理"
+      },
+      {
+        "w": 2,
+        "must": [
+          "512",
+          "4MB",
+          "水位"
+        ],
+        "tip": "说出队列水位限制"
+      },
+      {
+        "w": 2,
+        "must": [
+          "rw_timeout",
+          "超时",
+          "中断",
+          "interrupt"
+        ],
+        "tip": "点出中断回调/超时机制"
+      }
+    ],
+    "followups": [
+      "为什么读线程不解码？",
+      "队列满了为什么 seek 时要放行？",
+      "av_read_frame 返回小于 0 就一定结束了吗？"
+    ],
+    "highlight": "能解释\"HLS 假 EOF\"这个坑并给出代码级处理（攒 40 次约 2 秒）",
+    "blind": [
+      "性能数字没有实测就不要给"
+    ],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "M05",
+    "cat": "模块与流程",
+    "level": 3,
+    "title": "音视频同步是怎么实现的？为什么选音频做主时钟",
+    "ref": "选音频主时钟：声卡按采样率匀速消费，节奏最稳，视频通过\"等\"来追音频。三个要点：(1) 所有时钟是 double 微秒；FFmpeg 的 time_base 是有理数，用 av_q2d(stream->time_base) 把 tick 换成秒再乘 1e6。(2) audio_clock 在 audio_decode_frame() 解码时赋值（不是混音回调时），表示\"最近解出的音频帧时间戳\"，会略微领先实际听到的位置；getCurrentTime() 直接返回它，进度条和观看进度上报以它为准。(3) video_clock 存的是\"下一帧的预期显示时间\"，按帧间隔累加推进，repeat_pict 补偿隔行扫描重复场；当前帧显示 PTS 用 best_effort_timestamp（B 帧重排时 pts 可能无效）。每帧的同步决策在解码之前：video_pts > audio_pts 就 SDL_Delay(5) 一轮地等；音频队列为空直接跳过比较。只等不丢帧——视频落后时立即显示，长时间解码不过来会持续落后。seek 时两个时钟必须一起对齐：audio_clock=seek_pos、video_clock=0、seek_time=seek_pos，清空两个队列并塞 FLUSH 假包，flush 解码器缓冲后丢弃 video_pts < seek_time 的帧。只清 video_clock 不动 audio_clock，后跳时视频会卡在\"等音频追上来\"的循环里几秒。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "音频",
+          "主时钟",
+          "audio_clock"
+        ],
+        "tip": "点出音频主时钟方案"
+      },
+      {
+        "w": 3,
+        "must": [
+          "微秒",
+          "time_base",
+          "av_q2d"
+        ],
+        "tip": "说出单位统一与换算"
+      },
+      {
+        "w": 3,
+        "must": [
+          "seek",
+          "同步",
+          "复位",
+          "FLUSH"
+        ],
+        "tip": "点出 seek 需同时对齐两个时钟"
+      },
+      {
+        "w": 2,
+        "must": [
+          "video_clock"
+        ],
+        "tip": "说出 video_clock 语义是下一帧预期时间"
+      },
+      {
+        "w": 2,
+        "must": [
+          "best_effort_timestamp",
+          "B 帧"
+        ],
+        "tip": "提到 B 帧重排导致 pts 失效"
+      },
+      {
+        "w": 2,
+        "must": [
+          "5ms",
+          "等待",
+          "SDL_Delay"
+        ],
+        "tip": "说出 5ms 轮询粒度"
+      },
+      {
+        "w": 2,
+        "must": [
+          "不丢帧",
+          "只等"
+        ],
+        "tip": "指出只等不丢帧是局限"
+      },
+      {
+        "w": 1,
+        "must": [
+          "audio_clock",
+          "解码",
+          "decode_frame"
+        ],
+        "tip": "强调 audio_clock 在解码时更新而非混音时"
+      }
+    ],
+    "followups": [
+      "为什么不是视频主时钟？",
+      "丢帧/追帧策略你会怎么加？",
+      "进度条显示的位置和实际听到的声音差多少？"
+    ],
+    "highlight": "能说出\"audio_clock 是解码时刻而非播出时刻，会略微领先\"这一精确理解，并指出这是该方案的固有局限",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "M06",
+    "cat": "模块与流程",
+    "level": 2,
+    "title": "本地媒体库与增量扫描如何工作",
+    "ref": "LocalLibrary 用 SQLite 独立于服务端，库文件放在 QStandardPaths::writableLocation(AppDataLocation) 下的 library.db（不写安装目录，Program Files 下不可写）。表 local_video：path(TEXT 主键，天然去重)/title/duration/size/mtime/progress。CRUD 全部参数化。两个刻意选择：(1) upsert() 不用 ON CONFLICT DO UPDATE，因为 Qt 5.12 自带 SQLite 版本偏老可能不认 UPSERT 语法，改为先 contains() 判断再 UPDATE 或 INSERT；返回值语义是\"是否新增\"而非\"是否成功\"。(2) upsertProgress() 只前进不回退，用 UPDATE …SET progress = MAX(progress, ?) WHERE path = ?，与服务端观看进度同规则。扫描放 ScanThread 子线程（QDirIterator 递归遍历 + 扩展名白名单 + kMaxFiles=5000 上限），每个文件用 avformat 探测时长（Windows 非 ASCII 路径失败就记 0 不影响入库），每发现一个发 found 信号，主线程 contains() 去重后 upsert 并刷新表格。跨线程传自定义类型必须 qRegisterMetaType<LocalVideo>()。requestStop() 用原子标志退出，避免把仍在运行的 QThread 交给析构。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "SQLite",
+          "library.db",
+          "AppDataLocation"
+        ],
+        "tip": "说出库文件位置选择"
+      },
+      {
+        "w": 3,
+        "must": [
+          "ScanThread",
+          "线程",
+          "子线程"
+        ],
+        "tip": "点出扫描放子线程"
+      },
+      {
+        "w": 3,
+        "must": [
+          "MAX",
+          "只前进",
+          "不回退"
+        ],
+        "tip": "说出进度只增不减"
+      },
+      {
+        "w": 2,
+        "must": [
+          "qRegisterMetaType"
+        ],
+        "tip": "提到跨线程元类型注册"
+      },
+      {
+        "w": 2,
+        "must": [
+          "contains",
+          "去重"
+        ],
+        "tip": "说出主线程去重逻辑"
+      },
+      {
+        "w": 2,
+        "must": [
+          "avformat",
+          "时长",
+          "探测"
+        ],
+        "tip": "说时长靠 FFmpeg 探测"
+      },
+      {
+        "w": 1,
+        "must": [
+          "UPSERT",
+          "ON CONFLICT"
+        ],
+        "tip": "提到没用 UPSERT 的兼容性原因"
+      }
+    ],
+    "followups": [
+      "为什么不用 JSON 文件存本地库？",
+      "扫描 5000 个文件要多久？",
+      "文件被删除后库里的记录怎么清理？"
+    ],
+    "highlight": "能解释\"只增不减\"是为了避免回拖把进度改小，并区分本地进度与服务端进度是两套独立机制",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "M07",
+    "cat": "模块与流程",
+    "level": 3,
+    "title": "为什么采集与编码分成两个对象",
+    "ref": "采集侧 PicInPic_Read / Audio_Read 只负责\"拿到设备数据并统一格式\"，不做任何编码；编码、FLV 封装、RTMPS 推流全在 SaveVideoFileThread::run() 里。好处：摄像头/麦克风的定时取帧不会被编码阻塞，编码线程的重活也不占 UI 线程——和\"读线程只解封装不解码\"是同一种职责切分思路。交接方式：图像类信号（SIG_sendDesktopFrame / SIG_sendVideoFrame / SIG_sendPicInPic）走默认队列连接（跨到 UI 线程刷新预览），只有裸数据信号（SIG_sendVideoFrameData / SIG_sendAudioFrameData）用 Qt::DirectConnection 直连编码线程——因为入队动作很轻，真正编码在 run() 中完成。裸数据内存由接收方 av_free/free 释放，所有权在交接时转移。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "职责",
+          "分离",
+          "不阻塞",
+          "UI"
+        ],
+        "tip": "点出职责分离与不阻塞 UI"
+      },
+      {
+        "w": 3,
+        "must": [
+          "DirectConnection",
+          "直连"
+        ],
+        "tip": "说出裸数据用直连、图像用队列连接"
+      },
+      {
+        "w": 2,
+        "must": [
+          "队列",
+          "run()"
+        ],
+        "tip": "真正编码在子线程 run()"
+      },
+      {
+        "w": 2,
+        "must": [
+          "av_free",
+          "释放",
+          "所有权"
+        ],
+        "tip": "提到内存所有权转移"
+      },
+      {
+        "w": 2,
+        "must": [
+          "视频",
+          "音频",
+          "两条"
+        ],
+        "tip": "视频与音频分属两个采集对象"
+      }
+    ],
+    "followups": [
+      "DirectConnection 下如果编码线程卡住会怎样？",
+      "为什么图像信号不用直连？"
+    ],
+    "highlight": "能解释\"为什么裸数据直连而图像信号走队列\"这一非对称选择的理由",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T01",
+    "cat": "关键技术",
+    "level": 2,
+    "title": "为什么自定义二进制分帧协议而不用 HTTP + JSON",
+    "ref": "关键理由不是\"性能\"（内网小并发下 JSON 解析不是瓶颈），而是：(1) 分片上传是硬约束——单帧 body 上限 2MiB，1MiB 二进制放进 JSON 要 base64 膨胀 33%；自研帧让二进制直接当 body，头里只放元数据（上传分片用 encodeRawFrame，body 是\"JSON头\n二进制\"）。(2) Qt 5 没有内置 HTTP Server（QHttpServer 要 Qt 6.4+），QTcpServer + FrameDecoder 比塞第三方 Web 框架轻。(3) 22+ 条命令固定编号，dispatch() 直接查表；响应码 = 请求码 |0x8000，一套表走双向。需要澄清的前提：项目并不是\"不用 JSON\"，而是\"不用 HTTP 当传输层\"——业务体绝大多数仍是 UTF-8 JSON，只有传输分帧和路由命令换成自研二进制头。媒体分发（HLS/封面/推流/鉴权/直播状态）本来就用 HTTP/RTMP/WebSocket，项目只是把控制面独立出来。另外要主动说明：换成 HTTP 并不会自动变安全，TCP 9000 仍是明文。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "base64",
+          "膨胀",
+          "二进制"
+        ],
+        "tip": "点出 base64 膨胀 33% 这个硬约束"
+      },
+      {
+        "w": 3,
+        "must": [
+          "2 MiB",
+          "2MiB",
+          "上限"
+        ],
+        "tip": "说出单帧上限 2MiB"
+      },
+      {
+        "w": 2,
+        "must": [
+          "HttpServer",
+          "Qt 5",
+          "轻"
+        ],
+        "tip": "点出 Qt 5 无内置 HTTP Server"
+      },
+      {
+        "w": 2,
+        "must": [
+          "0x8000",
+          "命令",
+          "编号"
+        ],
+        "tip": "点出响应码位运算约定"
+      },
+      {
+        "w": 2,
+        "must": [
+          "控制面",
+          "数据面"
+        ],
+        "tip": "点出控制面/数据面拆分"
+      },
+      {
+        "w": 2,
+        "must": [
+          "不是",
+          "性能",
+          "误区",
+          "澄清",
+          "前提"
+        ],
+        "tip": "主动澄清\"不是性能原因\""
+      },
+      {
+        "w": 1,
+        "must": [
+          "明文",
+          "TLS",
+          "安全"
+        ],
+        "tip": "说明换 HTTP 不等于安全"
+      }
+    ],
+    "followups": [
+      "如果现在让你改成 HTTP，你会怎么做？",
+      "protobuf 和自研帧怎么选？",
+      "帧长度字段的语义两端必须怎么一致？"
+    ],
+    "highlight": "能主动澄清\"不是性能问题\"这个常见误解，并给出 base64 膨胀 33% 这条硬约束",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T02",
+    "cat": "关键技术",
+    "level": 3,
+    "title": "TCP 粘包与半包怎么解决？协议细节是什么",
+    "ref": "采用长度前缀 + 增量缓冲。帧格式：4 字节大端长度 + 2 字节大端命令码 + body。长度字段 len 的语义是 body.size()+2（不含自身那 4 字节），一帧总长 = 4 + len。FrameDecoder::feed() 流程：新字节追加进缓冲 → while 剩余 >= 6 字节就读头 → 先卡上限再算总长（len < 2 或 len > 2MiB 直接标错并清缓冲）→ 不够 total 就 break 保留半包等下次 → 否则切出 Frame（body = mid(offset+6, len-2)）→ offset 递增继续解下一帧解决粘包 → 最后 remove(0, offset) 只删已消费的，半包尾巴留下。关键纪律：先校验长度上限再判断字节够不够，否则声明一个超大 len 就能让服务端一直缓存撑爆内存；大端用显式移位不依赖平台字节序；hasError() 非空时 feed() 直接返回空，重连要调 reset() 清缓冲与错误状态；二进制 body 不能过 JSON 序列化；外层不能用 \\n 当分隔符，因为业务 JSON 和分片体里都可能出现 \\n。测试用例覆盖单帧、粘包（一次两帧）、半包分三次到达、len=1 与 len=0x7FFFFFFF 非法长度、空 body 登出帧。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "长度前缀",
+          "len",
+          "4 字节",
+          "大端"
+        ],
+        "tip": "点出长度前缀 + 大端"
+      },
+      {
+        "w": 3,
+        "must": [
+          "粘包",
+          "半包"
+        ],
+        "tip": "两个问题都点出并对应处理"
+      },
+      {
+        "w": 3,
+        "must": [
+          "上限",
+          "2MiB",
+          "内存炸弹",
+          "校验"
+        ],
+        "tip": "点出先卡上限防内存炸弹"
+      },
+      {
+        "w": 2,
+        "must": [
+          "buffer",
+          "缓冲",
+          "offset",
+          "增量"
+        ],
+        "tip": "说出增量缓冲与 offset 推进"
+      },
+      {
+        "w": 2,
+        "must": [
+          "reset"
+        ],
+        "tip": "提到重连要 reset"
+      },
+      {
+        "w": 2,
+        "must": [
+          "分隔符",
+          "\\n",
+          "不能"
+        ],
+        "tip": "指出不能用 \\n 做分隔符"
+      },
+      {
+        "w": 1,
+        "must": [
+          "测试",
+          "用例",
+          "tst_protocol"
+        ],
+        "tip": "提到有协议回归测试"
+      }
+    ],
+    "followups": [
+      "为什么长度字段不含自己那 4 字节？",
+      "如果攻击者发一个 len=0x7FFFFFFF 会怎样？",
+      "如何用抓包工具验证你的实现？"
+    ],
+    "highlight": "能说出\"先卡上限再算总长\"这个顺序问题，并解释为什么反了就是内存炸弹",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T03",
+    "cat": "关键技术",
+    "level": 3,
+    "title": "FFmpeg 里解封装与解码的区别，你项目怎么用的",
+    "ref": "解封装(demux)处理容器，解码(decode)处理编码格式。AVFormatContext 是容器上下文（流数组、duration、中断回调）；AVStream 是一条流（index、codec_type、time_base）；AVCodecContext 是解码器状态（width/height/pix_fmt/sample_rate/channels）；AVPacket 是解封装输出的压缩数据（含 pts/dts，可能对应 0/1/N 帧）；AVFrame 是解码输出的原始数据；SwsContext/SwrContext 做像素与采样格式转换。项目用法：读线程只解封装，把 AVPacket 按 stream_index 投进队列；视频线程解码后 sws 转 RGB32；音频线程解码后 swr 转 S16 供 SDL 混音。HLS 特殊之处：avformat_open_input 传入 m3u8 路径时 FFmpeg 的 hls demuxer 自动接管——拉 master 清单、选子清单、逐片 HTTP GET、把多个 TS 虚拟成一条连续流，上层的读线程/队列/同步逻辑一行不用改；代价是网络异常会漏到解封装层，这就是\"假 EOF\"处理的来源。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "解封装",
+          "解码",
+          "demux",
+          "decode"
+        ],
+        "tip": "区分解封装与解码"
+      },
+      {
+        "w": 2,
+        "must": [
+          "AVFormatContext",
+          "AVPacket",
+          "AVFrame",
+          "AVCodecContext"
+        ],
+        "tip": "说对主要结构体归属"
+      },
+      {
+        "w": 3,
+        "must": [
+          "hls",
+          "demuxer",
+          "m3u8",
+          "虚拟"
+        ],
+        "tip": "点出 HLS demuxer 虚拟成连续流"
+      },
+      {
+        "w": 2,
+        "must": [
+          "sws",
+          "RGB32"
+        ],
+        "tip": "点出 sws 像素转换"
+      },
+      {
+        "w": 2,
+        "must": [
+          "队列",
+          "读线程"
+        ],
+        "tip": "读线程只解封装"
+      }
+    ],
+    "followups": [
+      "HLS demuxer 怎么把多个 TS 拼成一条流？",
+      "AVPacket 和 AVFrame 的 pts 有什么区别？",
+      "为什么 find_stream_info 不能省？"
+    ],
+    "highlight": "能解释\"HLS 分片边界对上层透明\"这一点，说明播放器代码为什么能同时吃本地文件和 HLS",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T04",
+    "cat": "关键技术",
+    "level": 3,
+    "title": "HLS 原理与点播/直播的差异",
+    "ref": "HLS = 关键帧对齐的短切片 + 文本清单索引 + 普通 HTTP 分发 + 客户端滚动拉取。产物：.m3u8 是纯索引不含媒体数据；.ts 是 MPEG-TS 容器装真实数据（点播 seg_%03d.ts，直播由 nginx 生成）。关键标签：#EXTM3U 必须是首行；#EXT-X-TARGETDURATION 是分片时长上限取整；#EXT-X-MEDIA-SEQUENCE 直播每滑出一片 +1，客户端靠它判断列表更新；#EXTINF 是分片时长，seek 精度天然是一片；#EXT-X-ENDLIST 的有无是点播和直播的分界线。点播 vs 直播：点播用 -hls_list_size 0 保留全部分片、列表末尾带 ENDLIST；直播是滑动窗口（nginx hls_fragment 3、hls_playlist_length 30，即 10 片窗口），客户端周期性重拉列表。四个底层机制：(1) 分片必须从关键帧开始，否则丢参考帧解不出画面——项目两套参数：默认 -c copy 零 CPU 但实测切片 5-8 秒；precise 用 -c:v libx264 -g 48 -force_key_frames 强制每 2 秒关键帧，重编码但 seek 精确到 2 秒。(2) 用 TS 而非 MP4 分片，因为 MPEG-TS 自同步（188 字节定长包、同步字节 0x47、每片自带 PAT/PMT），任意一片能独立解封装；MP4 的 moov 在文件头，直接拼接索引冲突。(3) 客户端侧 FFmpeg hls demuxer 全自动。(4) 直播和点播在项目里是两条独立链路，目录刻意分开（/var/media/livehls/ vs /var/media/hls/<分类>/<vid>/），防止清理逻辑误删。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "m3u8",
+          "ts",
+          "切片",
+          "清单"
+        ],
+        "tip": "说出两个产物"
+      },
+      {
+        "w": 3,
+        "must": [
+          "ENDLIST",
+          "点播",
+          "直播",
+          "滑动窗口"
+        ],
+        "tip": "点出 ENDLIST 是分界线"
+      },
+      {
+        "w": 3,
+        "must": [
+          "关键帧",
+          "IDR"
+        ],
+        "tip": "点出分片必须从关键帧开始"
+      },
+      {
+        "w": 3,
+        "must": [
+          "-c copy",
+          "force_key_frames",
+          "precise",
+          "libx264"
+        ],
+        "tip": "说出两套切片参数与代价"
+      },
+      {
+        "w": 2,
+        "must": [
+          "188",
+          "0x47",
+          "自同步",
+          "PAT",
+          "PMT"
+        ],
+        "tip": "点出 TS 自同步特性"
+      },
+      {
+        "w": 2,
+        "must": [
+          "hls_time",
+          "TARGETDURATION",
+          "MEDIA-SEQUENCE"
+        ],
+        "tip": "说出关键清单标签"
+      },
+      {
+        "w": 1,
+        "must": [
+          "livehls",
+          "独立",
+          "目录"
+        ],
+        "tip": "点出点播直播目录分离"
+      }
+    ],
+    "followups": [
+      "直播延迟多少秒？由什么决定？",
+      "为什么不切 fMP4？",
+      "切片时长 6 秒和 3 秒各有什么影响？"
+    ],
+    "highlight": "能算出直播延迟来源（3 秒片 × 10 片窗口 = 约 10-30 秒），并解释 ENDLIST 的作用",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T05",
+    "cat": "关键技术",
+    "level": 3,
+    "title": "口令存储与校验方案？为什么是两层",
+    "ref": "项目用\"客户端先摘要、服务端慢哈希加盐、比较用定长\"三件套。第一层客户端 SHA-256：authKeyOf() 把 phone + \":\" + password 做 SHA-256，注册和登录都只发这个 64 位 hex，明文只在内存出现一次——目的是让明文密码不上网。第二层服务端 PBKDF2：落库 pwd_hash CHAR(64) / pwd_salt CHAR(32)，HMAC-SHA256 迭代 10000 次输出 32 字节——目的是库被拖走也难还原，SHA-256 是故意快的通用哈希，GPU 每秒几十亿次，PBKDF2 拖慢一万倍。盐用 randomHex(16)（QRandomGenerator::global 走系统熵源，密码学安全，不是老的 qrand 线性同余），每用户一份随机盐让相同密码产生不同摘要，彩虹表失效。定长比较 safeEquals()：长度不等直接判否（长度本身不是秘密），长度一致则逐字节异或累积不提前返回，避免攻击者通过响应耗时逐字节猜 token——用在登录口令比对和推流 token 比对两处。一句话：客户端防\"上网被看到\"，盐防\"批量撞库\"，PBKDF2 防\"离线暴力\"。但要主动说清三个缺口：(1) authKey 是密码等价物——抓包拿到它无需原密码即可登录，因为服务端验证的就是它的 PBKDF2 值，必须上 TLS 或改质询-响应；(2) 10000 次迭代偏低，且改迭代次数等于改协议，老用户 hash 全失效，需要在库里加 iterations 字段做平滑升级；(3) 数据库口令明文在 config.ini（已 gitignore），生产应改环境变量注入。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "SHA-256",
+          "SHA256",
+          "摘要"
+        ],
+        "tip": "点出客户端摘要层"
+      },
+      {
+        "w": 3,
+        "must": [
+          "PBKDF2",
+          "10000",
+          "迭代"
+        ],
+        "tip": "点出 PBKDF2 + 迭代次数"
+      },
+      {
+        "w": 3,
+        "must": [
+          "盐",
+          "salt",
+          "随机"
+        ],
+        "tip": "点出每用户随机盐"
+      },
+      {
+        "w": 3,
+        "must": [
+          "safeEquals",
+          "定长",
+          "时序"
+        ],
+        "tip": "点出定长比较防时序攻击"
+      },
+      {
+        "w": 2,
+        "must": [
+          "QRandomGenerator",
+          "熵",
+          "qrand"
+        ],
+        "tip": "点出随机数来源安全"
+      },
+      {
+        "w": 3,
+        "must": [
+          "缺口",
+          "不足",
+          "等价",
+          "TLS",
+          "诚实",
+          "局限"
+        ],
+        "tip": "主动说出 authKey 是密码等价物这一缺口"
+      },
+      {
+        "w": 2,
+        "must": [
+          "彩虹表"
+        ],
+        "tip": "说盐的作用是废彩虹表"
+      }
+    ],
+    "followups": [
+      "为什么不直接用 bcrypt/Argon2？",
+      "客户端那层 SHA-256 是不是多余？",
+      "TLS 加上之后还需要客户端摘要吗？"
+    ],
+    "highlight": "能主动承认\"客户端 SHA-256 那层其实是假安全\"并给出正确方案（TLS + 服务端 Argon2，或 PAKE）",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T06",
+    "cat": "关键技术",
+    "level": 2,
+    "title": "SQL 注入防护与参数化的正确边界",
+    "ref": "参数化的核心不是\"转义输入\"，而是让 SQL 结构在编译期就固定，用户输入永远只能当数据填入占位符。项目 17 处 SQL 全部走 prepare + addBindValue，审查文档确认\"未见字符串拼接进 SQL\"。Qt 三步：prepare() 发送带 ? 的模板让 MySQL 预编译 → addBindValue() 按位置填值 → exec() 执行。容易误判的细节：(1) 动态查询不是漏洞——videohandler 搜索确实在拼 where 字符串，但拼进去的只有代码写死的关键字（AND v.title LIKE ? / AND v.category = ?），用户传的 keyword 和 category 仍走 binds，这是\"拼结构、绑值\"的正确做法；(2) ? 只能代表值，不能代表表名、列名、排序方向或 IN 的个数，所以 IN 列表那处按 id 数量生成对应个数的 ? 再逐个绑定；(3) LIKE 的 % 拼在值里（binds << \"%\" + keyword + \"%\"），不是拼进 SQL。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "prepare",
+          "addBindValue",
+          "参数化"
+        ],
+        "tip": "点出 Qt 参数化三步"
+      },
+      {
+        "w": 2,
+        "must": [
+          "拼结构",
+          "绑值",
+          "动态"
+        ],
+        "tip": "能解释动态 where 为何安全"
+      },
+      {
+        "w": 3,
+        "must": [
+          "占位符",
+          "不能",
+          "表名",
+          "IN"
+        ],
+        "tip": "说出 ? 的能力边界"
+      },
+      {
+        "w": 2,
+        "must": [
+          "%",
+          "LIKE",
+          "值里"
+        ],
+        "tip": "指出 % 拼在值里"
+      },
+      {
+        "w": 1,
+        "must": [
+          "17",
+          "审计",
+          "审查"
+        ],
+        "tip": "提到有审查确认无拼接"
+      }
+    ],
+    "followups": [
+      "如果排序字段要由用户传怎么办？",
+      "存储过程里怎么防注入？",
+      "LIKE 查询怎么优化？"
+    ],
+    "highlight": "能讲清\"拼结构、绑值\"这条边界，而不是笼统说\"用了预编译所以安全\"",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T07",
+    "cat": "关键技术",
+    "level": 2,
+    "title": "项目里用了事务吗？哪些地方本该用",
+    "ref": "准确说法：整个仓库 transaction()/commit()/rollback() 零匹配，项目依赖 MySQL autocommit，每条语句自己就是一个隐式事务。没显式用事务有两个原因：Db 单例只有一条连接（db.h 注释写明单线程事件循环、所有 handler 在主线程跑），没有并发事务交错问题；且有三招更轻的手法把该挡的竞态都挡住：(1) 条件更新 + 影响行数——UPDATE push_ticket SET used=1 … WHERE stream_name=? AND used=0，numRowsAffected()!=1 就 403，条件写在 SQL 里由数据库保证只有一个 UPDATE 能改到行；(2) 唯一索引 + INSERT IGNORE——注册和收藏靠唯一键挡重复，不\"先查后插\"（那有 TOCTOU 竞态）；(3) 原子自增——UPDATE video SET views = views + 1，避免读出来 +1 再写回的丢失更新。共同点是把并发判断下推给数据库，一条语句完成\"检查+修改\"。但有两处真实缺口：handleFinish 是五步非原子（INSERT video → rename 文件 → UPDATE raw_path → UPDATE upload_task status → 删分片目录），任一步失败前面已提交的不会回滚，且文件系统操作无法和 DB 共用事务，只能靠补偿逻辑或状态机+重试；handleFavToggle 的 DELETE 与 INSERT 两条语句中间没事务，INSERT 异常会导致收藏消失。另外要指出补事务前必须先处理的坑：db.cpp 设了 MYSQL_OPT_RECONNECT=1，自动重连与显式事务冲突——断线重连时 MySQL 会隐式提交未结束事务，rollback 失效，所以真要上事务得先关掉自动重连，或改成\"检测断线后整笔重做\"，并在 commit/rollback 失败时按\"结果未知\"处理，不能盲目重试。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "没有",
+          "零",
+          "autocommit",
+          "隐式事务"
+        ],
+        "tip": "准确说没用显式事务"
+      },
+      {
+        "w": 3,
+        "must": [
+          "条件更新",
+          "影响行数",
+          "numRowsAffected"
+        ],
+        "tip": "说出条件更新原子占位"
+      },
+      {
+        "w": 3,
+        "must": [
+          "唯一",
+          "INSERT IGNORE",
+          "TOCTOU"
+        ],
+        "tip": "说出唯一索引 + IGNORE"
+      },
+      {
+        "w": 3,
+        "must": [
+          "自增",
+          "views = views + 1",
+          "丢失更新"
+        ],
+        "tip": "说出原子自增"
+      },
+      {
+        "w": 3,
+        "must": [
+          "handleFinish",
+          "非原子",
+          "补偿"
+        ],
+        "tip": "点出 handleFinish 缺口与跨资源一致性"
+      },
+      {
+        "w": 3,
+        "must": [
+          "RECONNECT",
+          "自动重连",
+          "冲突",
+          "rollback"
+        ],
+        "tip": "点出自动重连与事务冲突这个坑"
+      },
+      {
+        "w": 2,
+        "must": [
+          "单线程",
+          "单连接"
+        ],
+        "tip": "说出为什么当前不需要事务"
+      }
+    ],
+    "followups": [
+      "为什么 handleFinish 不直接用事务包起来？",
+      "上传任务改成状态机怎么做？",
+      "TOCTOU 具体是什么竞态？"
+    ],
+    "highlight": "能讲出\"自动重连与显式事务冲突\"这个非显然的坑，这是区分读过代码和背概念的分水岭",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T08",
+    "cat": "关键技术",
+    "level": 3,
+    "title": "推流鉴权是怎么设计的？为什么不硬编码密钥",
+    "ref": "演进：早期版本把 publishKey 明文写死在客户端（code-review.md 记录为中-2 风险），后来改为登录/换票时由服务端下发一次性凭证。现在机制：issuePushTicket(uid) 生成随机流名 u<uid>_<8字节hex> 与 32 hex 的 pushToken，落 push_ticket 表（expire_at 默认 10 分钟，used 标记）。客户端只保存服务端下发的 pushUrl（rtmp://host:1935/live/<流名>__<token>），config.ini 里不再有 publishKey 明文。鉴权在 AuthHttp（只监听 127.0.0.1:8081，回环绑定是关键防线——外网无法直连伪造回调）。校验顺序：按 __ 拆出流名与 token → 查 push_ticket → 要求 used=0 且 expire_at > NOW() → crypto::safeEquals 定长比对 → 原子占位 UPDATE …SET used=1, used_at=NOW() WHERE stream_name=? AND used=0，numRowsAffected()!=1 就 403（同一张票被两次推流同时用只有一个能过）。断流重连宽限：票据已 used=1 但仍在 live/reconnectGraceMinutes（默认 5 分钟）内且没有同流名推流在进行，就允许恢复，避免网络抖动导致主播反复换票。房间名必须用完整发布名（含 __token），因为 HLS 按完整流名落盘，否则列表里拼出的 /live-hls/<name>.m3u8 会 404。为什么 token 塞进流名而不是 ?token=：本机 nginx-rtmp 不回传客户端的 args，回调里拿不到 query，嵌进流名任何 nginx 版本都能稳定解析。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "一次性",
+          "push_ticket",
+          "used"
+        ],
+        "tip": "点出一次性票据机制"
+      },
+      {
+        "w": 3,
+        "must": [
+          "原子",
+          "numRowsAffected",
+          "并发"
+        ],
+        "tip": "点出原子占位防并发重放"
+      },
+      {
+        "w": 3,
+        "must": [
+          "回环",
+          "127.0.0.1",
+          "LocalHost"
+        ],
+        "tip": "点出回环绑定是防线"
+      },
+      {
+        "w": 3,
+        "must": [
+          "safeEquals",
+          "定长"
+        ],
+        "tip": "点出定长比较"
+      },
+      {
+        "w": 2,
+        "must": [
+          "宽限",
+          "reconnectGrace",
+          "断流"
+        ],
+        "tip": "说出断流重连宽限期"
+      },
+      {
+        "w": 2,
+        "must": [
+          "流名",
+          "token",
+          "__"
+        ],
+        "tip": "解释为什么 token 嵌流名"
+      },
+      {
+        "w": 2,
+        "must": [
+          "完整发布名",
+          "404",
+          "流名"
+        ],
+        "tip": "点出房间名要用完整发布名"
+      },
+      {
+        "w": 1,
+        "must": [
+          "硬编码",
+          "演进",
+          "改进"
+        ],
+        "tip": "能讲从硬编码到一次性凭证的演进"
+      }
+    ],
+    "followups": [
+      "票据在推流中途过期怎么办？",
+      "为什么回环绑定就足够防伪造？",
+      "如果要支持多机部署，鉴权接口还能绑回环吗？"
+    ],
+    "highlight": "能解释\"token 嵌流名 vs query 参数\"的取舍原因，以及为什么房间名必须用完整发布名",
+    "blind": [
+      "部署现场是否启用 RTMPS = 待确认"
+    ],
+    "todo": [],
+    "pending": [
+      "现场 RTMPS 是否启用需按部署机实际配置确认"
+    ]
+  },
+  {
+    "id": "T09",
+    "cat": "关键技术",
+    "level": 2,
+    "title": "采集层：视频与音频是怎么采的",
+    "ref": "视频 PicInPic_Read：定时器从构造起就一直跑（不是\"开摄像头才启动\"——旧写法关掉摄像头会连桌面链路一起停，表现为桌面捕捉黑屏），周期 1000/FRAME_RATE ≈ 66ms（15 帧）。每周期做四件事：桌面用 QApplication::primaryScreen()->grabWindow(0) 抓主屏（Qt 抓屏不是 OpenCV）→ fitToFrame() 用 KeepAspectRatioByExpanding 等比铺满再居中裁剪避免黑边；摄像头用 cv::VideoCapture::read() 出 BGR Mat → cvtColor(BGR2RGB) → 构造 QImage 后必须 .copy() 深拷贝（否则 Mat 释放后图像悬空）；直播画面优先级是\"桌面新帧 → 桌面上一帧（抓取瞬时失败时复用避免闪黑）→ 摄像头 → 离开状态黑屏提示\"；最后 ImageToYuvBuffer() 用 sws_getContext(RGB24→YUV420P) + sws_scale 转换，再用 av_image_copy_to_buffer 把 Y/U/V 三平面平铺到一块连续内存，av_malloc 分配、由接收方 av_free，宽高非偶数直接返回 0（YUV420P 要求偶数）。音频 Audio_Read：走 Qt 多媒体而非 OpenCV，QAudioInput 设 44.1kHz/双声道/16 位小端，采样类型必须用 SignedInt（16 位 PCM 是有符号补码，按 UnsignedInt 解析出来是噪声，注释特别指出 PDF 里写的是错的）；设备不支持则退到 nearestFormat() 由 swr 转回；缓冲留约 160ms 余量防定时器抖动丢数据；每 20ms 把 bytesReady 全部读进 m_pending，按 4096 字节（1024 采样×2 声道×2 字节）切帧发 SIG_sendAudioFrameData，零头留着；swr_convert 把 s16 交织转 FLTP 平面格式。静音时也投递等长零数据——不发会让编码器音频时间轴停住、封装器等音频，整个直播卡住。另做峰值电平计算（-60dB..0dB → 0..100），LiveWindow 有 600ms 看门狗，连续 1.2 秒无电平就提示\"无声音\"。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "grabWindow",
+          "桌面"
+        ],
+        "tip": "点出桌面是 Qt 抓屏"
+      },
+      {
+        "w": 3,
+        "must": [
+          "OpenCV",
+          "VideoCapture",
+          "摄像头"
+        ],
+        "tip": "点出摄像头走 OpenCV"
+      },
+      {
+        "w": 3,
+        "must": [
+          "copy",
+          "深拷贝",
+          "悬空"
+        ],
+        "tip": "点出 QImage 必须深拷贝"
+      },
+      {
+        "w": 3,
+        "must": [
+          "YUV420P",
+          "sws_scale",
+          "av_image_copy_to_buffer"
+        ],
+        "tip": "说出 RGB→YUV420P 转换路径"
+      },
+      {
+        "w": 3,
+        "must": [
+          "QAudioInput",
+          "SignedInt",
+          "44.1"
+        ],
+        "tip": "点出 Qt 采音频且采样类型是有符号"
+      },
+      {
+        "w": 2,
+        "must": [
+          "swr",
+          "FLTP",
+          "重采样"
+        ],
+        "tip": "说出 swr 转平面格式"
+      },
+      {
+        "w": 2,
+        "must": [
+          "静音",
+          "零数据",
+          "时间轴"
+        ],
+        "tip": "指出静音也要发帧"
+      },
+      {
+        "w": 2,
+        "must": [
+          "电平",
+          "看门狗",
+          "无声音"
+        ],
+        "tip": "说出电平反馈与看门狗"
+      }
+    ],
+    "followups": [
+      "为什么桌面用 Qt 而摄像头用 OpenCV？",
+      "采集分辨率变了推流会怎样？",
+      "摄像头被其他程序占用会怎样？"
+    ],
+    "highlight": "能说出\"静音也必须发零帧，否则封装器等音频导致卡流\"这个反直觉但关键的点",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  },
+  {
+    "id": "T10",
+    "cat": "关键技术",
+    "level": 3,
+    "title": "编码推流线程：稳帧与双队列是怎么做的",
+    "ref": "SaveVideoFileThread 继承 QThread，采集侧只往队列投数据，编码/封装/推流全在 run() 里。双队列（视频上限 30 帧、音频上限 50 帧）满了丢最旧的帧而不是阻塞——保证实时性，宁可丢帧也不能让延迟累积。稳帧机制：视频按\"下一帧应有的时间\"取数据，取不到就重复上一帧，多出来的旧帧直接丢弃，避免定时器抖动导致跳帧/卡顿。音视频同步用 av_compare_ts 比较两边下一个 pts，谁早先写谁，保证封装流里的时间轴对齐。run() 流程：avformat_alloc_output_context2 → 判断目标是网络地址（rtmp/rtmps/rtmpt 则固定用 flv 封装）→ 新建视频/音频流 → 打开编码器 → avio_open2 连推流地址（rtmps:// 走 TLS）→ avformat_write_header → 循环编码写入 → 收尾冲刷。断流检测：msSinceLastWrite() 记录最后一次成功写帧的时刻，静默断网时写调用会长时间不返回（TCP 重传可能几分钟才报错），上层用看门狗判定断流；连续写失败次数达阈值即判 streamDead，后续帧直接丢弃只报一次错。结束推流是有界等待（3 秒）——网络卡死时不能把 GUI 线程无限挂起。",
+    "keypoints": [
+      {
+        "w": 3,
+        "must": [
+          "稳帧",
+          "丢帧",
+          "重复上一帧"
+        ],
+        "tip": "点出稳帧机制"
+      },
+      {
+        "w": 3,
+        "must": [
+          "av_compare_ts",
+          "pts",
+          "时间轴"
+        ],
+        "tip": "点出双队列按 pts 交织写"
+      },
+      {
+        "w": 3,
+        "must": [
+          "丢最旧",
+          "30",
+          "50",
+          "实时"
+        ],
+        "tip": "说出队列满丢最旧帧保实时"
+      },
+      {
+        "w": 3,
+        "must": [
+          "avio_open2",
+          "rtmp",
+          "flv"
+        ],
+        "tip": "点出网络目标固定 flv 封装"
+      },
+      {
+        "w": 2,
+        "must": [
+          "看门狗",
+          "msSinceLastWrite",
+          "断流"
+        ],
+        "tip": "点出静默断流检测"
+      },
+      {
+        "w": 2,
+        "must": [
+          "3 秒",
+          "有界",
+          "挂起"
+        ],
+        "tip": "说出结束推流有界等待"
+      },
+      {
+        "w": 1,
+        "must": [
+          "QThread",
+          "run()",
+          "子线程"
+        ],
+        "tip": "编码在独立线程"
+      }
+    ],
+    "followups": [
+      "丢帧对观众体验影响多大？",
+      "av_compare_ts 怎么比较不同 time_base 的 pts？",
+      "推流地址写错了会怎样？"
+    ],
+    "highlight": "能解释为什么选择\"丢帧保实时\"而不是\"阻塞保完整\"，并说明静默断网为什么 TCP 自己报不出来",
+    "blind": [],
+    "todo": [],
+    "pending": []
+  }
+]

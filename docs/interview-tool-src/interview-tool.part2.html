@@ -1,0 +1,134 @@
+<div class="wrap">
+  <header class="top">
+    <h1>VideoPro 项目面试工具 <span class="tag blue">离线单文件</span> <span class="tag green">40 题</span></h1>
+    <p>基于 <b>E:\MediaPro</b> 音视频平台的真实源码与压测/验收数据编写。题干、参考答案、评分规则全部内置，不联网、不依赖任何外部资源。</p>
+    <div class="bar">
+      <select id="selCat"><option value="">全部类别</option></select>
+      <select id="selLevel">
+        <option value="">全部难度</option>
+        <option value="1">L1 基础理解</option>
+        <option value="2">L2 深入应用</option>
+        <option value="3">L3 原理与取舍</option>
+      </select>
+      <select id="selMode">
+        <option value="practice">练习模式（可反复作答）</option>
+        <option value="exam">面试模式（答完出报告）</option>
+      </select>
+      <label class="small muted flex" style="gap:5px"><input type="checkbox" id="chkShuffle"> 随机顺序</label>
+      <button id="btnPrev">← 上一题</button>
+      <button id="btnNext">下一题 →</button>
+      <span class="spacer"></span>
+      <button id="btnRules">评分规则</button>
+      <button id="btnReport">生成报告</button>
+      <button id="btnRestart" class="ghost">重新开始</button>
+    </div>
+  </header>
+
+  <div class="row2">
+    <div>
+      <section class="card">
+        <h2>当前题目</h2>
+        <div class="progress"><i id="progBar" style="width:0%"></i></div>
+        <div class="qmeta">
+          <span id="qPos" class="small">—</span>
+          <span class="muted">·</span>
+          <span id="qCat" class="small">—</span>
+          <span class="muted">·</span>
+          <span id="qLv" class="small">—</span>
+          <span class="muted">·</span>
+          <span id="qStatus" class="small">未作答</span>
+        </div>
+        <h3 class="qtitle" id="qTitle">载入中…</h3>
+        <div class="qmeta" id="qFollow" style="margin-bottom:10px"></div>
+        <textarea id="answer" placeholder="在这里写下你的回答…（Ctrl+Enter 提交判分）"></textarea>
+        <div class="bar" style="margin-top:12px">
+          <button class="primary" id="btnGrade">提交判分</button>
+          <button id="btnClear">清空重答</button>
+          <span class="spacer"></span>
+          <span class="small muted" id="wordCount">0 字</span>
+        </div>
+        <p class="tip">提示：本地存储自动保存作答，刷新页面不会丢失。面试模式下答完全部题目后点「生成报告」。</p>
+      </section>
+
+      <section class="card" id="resultCard" style="display:none">
+        <h2>判分结果</h2>
+        <div class="scorebox">
+          <div class="ring" id="scoreRing">0</div>
+          <div class="subscores">
+            <div class="sub"><b id="sCover">0</b><span>要点覆盖 (60)</span></div>
+            <div class="sub"><b id="sComp">0</b><span>表达完整 (20)</span></div>
+            <div class="sub"><b id="sAcc">0</b><span>准确无误 (20)</span></div>
+          </div>
+        </div>
+        <div id="resultBody"></div>
+        <details>
+          <summary>展开完整参考答案</summary>
+          <div class="sec ref"><h3>参考答案</h3><p id="refText"></p></div>
+        </details>
+        <details>
+          <summary>展开评分细则</summary>
+          <div id="kpList"></div>
+        </details>
+      </section>
+    </div>
+
+    <aside>
+      <section class="card">
+        <h2>题目导航</h2>
+        <div class="navlist" id="navList"></div>
+      </section>
+      <section class="card">
+        <h2>本次进度</h2>
+        <div style="font-size:13px" id="statBox"></div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<div class="modal" id="rulesModal">
+  <div class="box">
+    <button class="x" id="rulesClose">×</button>
+    <h2>评分规则</h2>
+    <p class="small muted">规则完全透明、可复现。评分只依据答案文本中是否覆盖参考答案的关键点，<b>不评判文字是否优美</b>。</p>
+    <ol class="rules">
+      <li><b>要点覆盖（60 分）</b>：每道题预置若干关键点，每个关键点有权重（1–3 分，总分归一化到 60）。
+        命中判定：答案中同时出现该关键点的所有必需词（或其同义写法，由下方同义词表覆盖）才计命中；
+        只出现部分词按比例给分（下限 0）。</li>
+      <li><b>表达完整（20 分）</b>：基于答案长度与结构信号。<span class="kbd">≥120 字</span> 得 8 分，
+        <span class="kbd">≥60 字</span> 得 5 分，<span class="kbd">≥25 字</span> 得 2 分；
+        每出现一个结构信号词（<code>因为/所以/首先/其次/第一步/关键/核心/原因/导致/因此/例如/比如/区别/对比/取舍/权衡/局限/不足/改进</code>）加 1 分，最多再得 6 分；
+        明显过短（<span class="kbd">&lt;25 字</span>）直接 0 分。</li>
+      <li><b>准确无误（20 分）</b>：检测答案中是否出现与事实矛盾的表述（命中"扣分项"），每命中一处扣 6 分；
+        同时命中"加分项"（提到该题的进阶认知，如"落后于""尚未闭环""不可逆"）每处加 3 分。本项下限 0，上限 20。</li>
+    </ol>
+    <h3 style="font-size:14px;margin-top:16px">总分与评价等级</h3>
+    <ul class="rules small">
+      <li><b>≥85 分</b>：优秀（可直接作为项目亮点展开）</li>
+      <li><b>70–84</b>：良好（主干正确，细节可再打磨）</li>
+      <li><b>50–69</b>：合格（需补齐关键点）</li>
+      <li><b>&lt;50</b>：待加强（建议重看参考答案后重答）</li>
+    </ul>
+    <h3 style="font-size:14px;margin-top:16px">同义词与写法容错</h3>
+    <p class="small muted">为避免"换个说法就判错"，评分内置同义词表。例如 <code>PBKDF2 / pbkdf2 / PBKDF2-HMAC-SHA256</code>、
+      <code>粘包 / 黏包</code>、<code>半包 / 拆包</code>、<code>推流 / 推流 / RTMP push</code>、
+      <code>回环 / 127.0.0.1 / localhost / 本机</code>、<code>票据 / 凭证 / token / ticket</code> 等视为等价。</p>
+    <h3 style="font-size:14px;margin-top:16px">关于「待确认」</h3>
+    <p class="small muted">题库中凡涉及流程图未明确的信息（如部署现场是否启用 RTMPS、真实用户量、团队规模），
+      均已在参考答案内标注 <span class="tag amber">待确认</span>，并给出面试中稳妥的回答框架，<b>不会要求你编造事实</b>。</p>
+    <div class="flex" style="margin-top:16px"><button class="primary" id="rulesOk">知道了</button></div>
+  </div>
+</div>
+
+<div class="modal" id="reportModal">
+  <div class="box">
+    <button class="x" id="reportClose">×</button>
+    <div id="reportBody"></div>
+    <div class="flex" style="margin-top:16px">
+      <button class="primary" id="reportPrint">打印 / 导出 PDF</button>
+      <button id="reportCopy">复制为 Markdown</button>
+      <button id="reportDownload">下载 .md</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
