@@ -92,6 +92,8 @@ async def do_login(reader, writer):
     return await call(reader, writer, C2S_LOGIN, {"phone": PHONE, "authKey": auth_key()})
 
 
+CONNS = 16
+
 CASES = {
     "heartbeat": do_heartbeat,
     "list": do_list,
@@ -150,7 +152,7 @@ class Sampler:
 
 
 # ---------- 单个 worker ----------
-async def worker(idx, host, port, case, stop_at, lat, errors, counter):
+async def worker(idx, host, port, case, stop_at, lat, errors, counter, warm_until=0.0):
     func = CASES[case] if case in CASES else None
     try:
         reader, writer = await asyncio.open_connection(host, port)
@@ -173,6 +175,8 @@ async def worker(idx, host, port, case, stop_at, lat, errors, counter):
         try:
             r = await f(reader, writer)
             dt = (time.perf_counter() - t0) * 1000.0
+            if time.time() < warm_until:
+                continue                      # 预热期：只发不记，避免冷启动污染分位
             if r.get("code", 0) != 0:
                 errors.append("code:%s" % r.get("code"))
             lat.append(dt)
@@ -188,6 +192,62 @@ async def worker(idx, host, port, case, stop_at, lat, errors, counter):
         pass
 
 
+async def rate_worker(idx, host, port, case, rate, stop_at, lat, errors, counter, warm_until=0.0):
+    """定速模式：目标 QPS 均摊到每条连接，连接内仍请求-响应串行。
+
+    与闭环模式的区别：闭环是"能跑多快跑多快"（测容量上限），
+    定速是"必须跑到这个速率"（测服务端能否守住该负载）。
+    达不到目标时 achieved 会低于 target，并记录 lag（调度追不上的次数）。
+    """
+    per_conn = max(0.001, float(rate) / max(1, CONNS))
+    interval = 1.0 / per_conn
+
+    try:
+        reader, writer = await asyncio.open_connection(host, port)
+    except Exception:
+        errors.append("connect")
+        return
+
+    if not CTX.token:
+        try:
+            r = await do_login(reader, writer)
+            CTX.token = r.get("token", "")
+        except Exception:
+            pass
+
+    next_t = time.perf_counter() + (idx % 10) * 0.001     # 轻微错峰，避免同刻齐发
+    while time.time() < stop_at:
+        now = time.perf_counter()
+        if next_t > now:
+            await asyncio.sleep(min(next_t - now, 0.05))
+        next_t += interval
+
+        f = CASES[case] if case in CASES else CASES[pick_mixed()]
+        t0 = time.perf_counter()
+        try:
+            r = await f(reader, writer)
+            if time.time() < warm_until:
+                pass                       # 预热期不计入
+            else:
+                lat.append((time.perf_counter() - t0) * 1000.0)
+                if r.get("code", 0) != 0:
+                    errors.append("code:%s" % r.get("code"))
+                counter[0] += 1
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+            break
+
+        # 落后超过 1 秒说明服务端已经在排队，直接放弃追赶（否则会形成突发）
+        if time.perf_counter() - next_t > 1.0:
+            next_t = time.perf_counter()
+
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except Exception:
+        pass
+
+
 def pct(values, p):
     if not values:
         return 0.0
@@ -195,7 +255,9 @@ def pct(values, p):
     return sorted(values)[k]
 
 
-async def scenario(host, port, case, conns, duration, pid):
+async def scenario(host, port, case, conns, duration, pid, rate=0, warmup=0):
+    global CONNS
+    CONNS = conns
     CTX.token = ""
     # 预取一些 vid 供详情接口使用
     try:
@@ -217,8 +279,14 @@ async def scenario(host, port, case, conns, duration, pid):
 
     t_start = time.time()
     stop_at = t_start + duration
-    await asyncio.gather(*[worker(i, host, port, case, stop_at, lat, errors, counter)
-                           for i in range(conns)])
+    warm_until = t_start + warmup
+    if rate > 0:
+        tasks = [rate_worker(i, host, port, case, rate, stop_at, lat, errors, counter, warm_until)
+                 for i in range(conns)]
+    else:
+        tasks = [worker(i, host, port, case, stop_at, lat, errors, counter, warm_until)
+                 for i in range(conns)]
+    await asyncio.gather(*tasks)
     elapsed = time.time() - t_start
 
     stop_event.set()
@@ -232,10 +300,14 @@ async def scenario(host, port, case, conns, duration, pid):
         "t0": round(t_start, 2),
         "t1": round(t_start + elapsed, 2),
         "case": case,
+        "mode": ("rate" if rate > 0 else "closed"),
+        "target_rps": rate,
         "conns": conns,
         "duration": round(elapsed, 1),
+        "warmup_s": warmup,
+        "measured_s": round(max(0.1, elapsed - warmup), 1),
         "requests": counter[0],
-        "rps": round(counter[0] / elapsed, 1),
+        "rps": round(counter[0] / max(0.1, elapsed - warmup), 1),
         "errors": len(errors),
         "error_rate": round(100.0 * len(errors) / total, 2),
         "avg_ms": round(statistics.mean(lat), 1) if lat else 0,
@@ -259,11 +331,14 @@ def main():
     ap.add_argument("--conns", type=int, default=16)
     ap.add_argument("--duration", type=int, default=15)
     ap.add_argument("--pid", type=int, default=0, help="服务端 PID，用于采样 CPU/RSS")
+    ap.add_argument("--warmup", type=int, default=3, help="预热秒数，期间请求不计入统计")
+    ap.add_argument("--rate", type=int, default=0,
+                    help="定速模式的目标 QPS（>0 时启用；每条连接按 rate/conns 的节奏发）")
     ap.add_argument("--json", default="", help="把结果追加写入该 json 文件")
     args = ap.parse_args()
 
     res = asyncio.run(scenario(args.host, args.port, args.case,
-                               args.conns, args.duration, args.pid))
+                               args.conns, args.duration, args.pid, args.rate, args.warmup))
     print(json.dumps(res, ensure_ascii=False))
 
     if args.json:

@@ -10,13 +10,22 @@ import sys
 import time
 from ctypes import wintypes
 
+# 让进程按物理像素工作：否则高 DPI 下 GetWindowRect/SetCursorPos 与截图坐标对不上
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)   # PER_MONITOR_AWARE
+except Exception:
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
 user32 = ctypes.windll.user32
 
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 VK = {
     "ctrl": 0x11, "alt": 0x12, "shift": 0x10,
-    "r": 0x52, "f5": 0x74, "enter": 0x0D, "esc": 0x1B, "tab": 0x09,
+    "r": 0x52, "f4": 0x73, "f5": 0x74, "enter": 0x0D, "esc": 0x1B, "tab": 0x09,
     "0": 0x30, "1": 0x31, "2": 0x32, "3": 0x33, "4": 0x34,
     "5": 0x35, "6": 0x36, "7": 0x37, "8": 0x38, "9": 0x39,
 }
@@ -73,12 +82,33 @@ def send(keys):
         time.sleep(0.05)
 
 
+def rect(hwnd):
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
 
     if cmd == "list":
         for hwnd, title in windows():
             print(hwnd, title)
+    elif cmd == "minimize":
+        target = sys.argv[2]
+        count = 0
+        for hwnd, title in windows():
+            if target.lower() in title.lower():
+                user32.ShowWindow(hwnd, 6)      # SW_MINIMIZE
+                count += 1
+        print("MINIMIZED", count, target)
+    elif cmd == "rect":
+        hwnd, title = find(sys.argv[2])
+        if hwnd is None:
+            print("NOT_FOUND")
+            sys.exit(1)
+        l, t, w, h = rect(hwnd)
+        print("%d %d %d %d  %s" % (l, t, w, h, title))
     elif cmd == "focus":
         hwnd, title = find(sys.argv[2])
         if hwnd is None:
