@@ -19,6 +19,9 @@ public:
     /// iniPath 指向 config.ini，失败时把原因写进 error
     bool open(const QString &iniPath, QString *error);
 
+    /// config.ini 路径（URL 助手用它做配置缓存失效判断）
+    QString iniPath() const { return m_iniPath; }
+
     QSqlDatabase database() const { return m_db; }
     bool isOpen() const;
     QString lastError() const { return m_error; }
