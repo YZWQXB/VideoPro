@@ -181,3 +181,39 @@ bash tools/run_matrix.sh <server_pid> docs/perf-data/2026-12-14
 4. **未覆盖**：登录压测（pbkdf2 已知 CPU 密集，历史报告有 45 RPS 上限）、RTMP 推流、WS 直播推送、上传分片。需要时另起一轮。
 5. **配置读取回归已修**：`itemFromQuery` 每项都重新解析 `config.ini`（24 次/响应），已改为按 mtime 缓存的进程内缓存（`handler/urlhelper.cpp`）。修正前后列表延迟 10.8→9.9ms，收益不大但去掉了无谓 I/O。
 6. **本次未提交代码**：`tools/seed_bench_data.py`、`tools/hlsbench.py`、`tools/run_matrix.sh`、`tools/run_probe.sh`、`tools/sample_remote.sh` 以及 `urlhelper` 缓存改动都在工作区，等你确认后再决定是否提交。
+
+
+---
+
+## 附录：压测推荐数据清理记录（2026-12-17）
+
+**背景**：`tools/seed_bench_data.py` 造出的 `bench_` 视频会随机出现在首页推荐（`C2S_RECOMMEND` 从 `video` 表随机取），需要清掉，同时保证原有视频不受影响。
+
+**清空范围（仅这三类行）**：
+
+| 表 | 删除条件 | 行数 |
+| --- | --- | --- |
+| `watch_history` | `vid` 属于 `bench_` 视频的行 | 100001 |
+| `favorite` | `vid` 属于 `bench_` 视频的行 | 50001 |
+| `video` | `LEFT(title,6) = 'bench_'` | 10000 |
+
+**保留约束**：
+
+- 非 `bench_` 的视频一律不动（不删、不更新、不覆盖；id 25–34、60–70，共 21 条）
+- 原有用户的收藏（10 条）、观看历史（18 条）、账号（27 个）不动
+- 压测账号段 13900001000~13900019999（10000 个）不属于推荐视频内容，本次未删，`users_total` 仍为 10027
+- 不涉及磁盘文件：压测视频的 `hls_url` 复用原有切片地址，没有额外文件
+
+**校验结果**：
+
+| 项 | 清理前 | 清理后 |
+| --- | --- | --- |
+| `video` 总数 | 10021 | 21 |
+| `bench_` 视频 | 10000 | **0** |
+| 原有视频 | 21 | 21 |
+| 收藏 / 历史 | 50011 / 100019 | 10 / 18 |
+
+- 清理前后对"原有视频全字段 + 原有收藏/历史 + 全部用户"做文本指纹：`md5 = 28830c80415505534130e36c5aaad39c`，**前后一致**（`diff` 无差异）。
+- 推荐接口连抽 3 次（每次 6 条）：`bench_` 命中 0，全是原有视频。
+- 清理前备份：`/home/xiaobai/db_backup/videopro_20261217_before_bench_cleanup.sql`（8.4MB，包含被删的压测数据，可用于回滚）。
+- 清理脚本：`tools/cleanup_bench_videos.sql`。

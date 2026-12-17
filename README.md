@@ -142,6 +142,8 @@ cleanEveryHours=1   # 扫描频率
 
 > 测试日期 2026-12-14 · 被测版本 `af1e631`（+ `57cc728`）· 完整报告见 [`docs/perf-report-2026-12-14.md`](docs/perf-report-2026-12-14.md)，原始数据在 `docs/perf-data/2026-12-14/`。
 > **结论先行：当前版本 API 能力边界约 120 QPS（列表类），HLS 拉流约 6200 QPS；"2000 QPS" 在 API 侧未达标，差约 16 倍。**
+>
+> **压测造数已清理（2026-12-17）**：只删 `bench_` 前缀视频及其收藏/历史，原有 21 个视频零改动；脚本 `tools/cleanup_bench_videos.sql`。
 
 ### 6.1 测试环境与口径
 
