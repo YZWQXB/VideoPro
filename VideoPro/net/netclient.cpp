@@ -123,6 +123,20 @@ void NetClient::clearSession()
     m_user = vp::UserInfo();
 }
 
+void NetClient::logout()
+{
+    // 只发不等回包：登出要"立刻生效"，不能因为网络慢把用户卡在已登录界面。
+    // 服务端 handleLogout 删掉 session_token 并 clearAuth，旧 token 随即失效。
+    if (!m_user.token.isEmpty() && isOnline())
+    {
+        QJsonObject body;
+        body.insert(QStringLiteral("token"), m_user.token);
+        sendFrame(vp::C2S_LOGOUT, body);
+        m_socket->flush();
+    }
+    clearSession();
+}
+
 QString NetClient::authKeyOf(const QString &phone, const QString &password)
 {
     // 明文密码只在本函数里出现一次，出去的就是摘要

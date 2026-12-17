@@ -701,3 +701,33 @@ QComboBox#cmb_speed::down-arrow {
     width: 8px;
     height: 8px;
 }
+
+/* ============================ 头像操作菜单 ============================ */
+/* 配色沿用页面底/卡片白/边框/主色粉，和下拉框、卡片保持同一套视觉 */
+QMenu#avatarMenu {
+    background: #FFFFFF;
+    border: 1px solid #E3E5E7;
+    border-radius: 8px;
+    padding: 6px 0;
+}
+
+QMenu#avatarMenu::item {
+    padding: 8px 24px 8px 16px;
+    color: #18191C;
+    background: transparent;
+}
+
+QMenu#avatarMenu::item:selected {
+    background: #F6F7F8;
+    color: #FB7299;
+}
+
+QMenu#avatarMenu::item:disabled {
+    color: #9499A0;
+}
+
+QMenu#avatarMenu::separator {
+    height: 1px;
+    background: #E3E5E7;
+    margin: 4px 12px;
+}

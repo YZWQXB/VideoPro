@@ -23,6 +23,7 @@
 #include <QSpacerItem>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QScrollArea>
 #include <QDateTime>
 #include <QDragEnterEvent>
@@ -64,6 +65,17 @@
  * 短视频页已移除：刷视频入口统一到首页推荐。
  * 侧栏与顶栏是两组独立的互斥按钮，切页面时要手动同步选中态。
  */
+namespace {
+/// 清掉本机保存的推流地址/过期时间：里面是一次性凭证，登出后不应继续留在本机
+void forgetIssuedPushUrl()
+{
+    QSettings settings(QStringLiteral("VideoPro"), QStringLiteral("client"));
+    settings.remove(QStringLiteral("live/pushUrl"));
+    settings.remove(QStringLiteral("live/pushExpireAt"));
+    settings.sync();
+}
+} // namespace
+
 VideoMenu::VideoMenu(QWidget *parent) :
     QDialog(parent),
     ui(new Ui::VideoMenu),
@@ -300,6 +312,17 @@ bool VideoMenu::eventFilter(QObject *watched, QEvent *event)
         return QDialog::eventFilter(watched, event);
     }
 
+    // 头像：左键松开时弹账号菜单。按下不处理，避免菜单弹出后"松开"事件落到菜单上
+    if (watched == ui->lb_avatar && event->type() == QEvent::MouseButtonRelease)
+    {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::LeftButton)
+        {
+            showAvatarMenu();
+            return true;
+        }
+    }
+
     if (event->type() == QEvent::Resize)
     {
         QLabel *cover = qobject_cast<QLabel *>(watched);
@@ -453,6 +476,26 @@ void VideoMenu::connectNav()
                 syncUploadButtons();
             });
     connect(ui->pb_relogin, &QPushButton::clicked, this, &VideoMenu::onRelogin);
+
+    // ---- 右上角头像：点击弹出账号菜单（退出登录） ----
+    ui->lb_avatar->setToolTip(QStringLiteral("账号"));
+    ui->lb_avatar->installEventFilter(this);
+    m_avatarMenu = new QMenu(this);
+    m_avatarMenu->setObjectName(QStringLiteral("avatarMenu"));
+    // 字号必须设在控件字体上：只写在 QSS 里的话，QMenu 算宽度用的是旧字体，长昵称会被裁
+    QFont menuFont = m_avatarMenu->font();
+    menuFont.setPixelSize(13);
+    m_avatarMenu->setFont(menuFont);
+    // 圆角依赖透明窗口背景，否则四角会留白块
+    m_avatarMenu->setWindowFlags(m_avatarMenu->windowFlags()
+                                 | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    m_avatarMenu->setAttribute(Qt::WA_TranslucentBackground, true);
+    m_avatarTitle = m_avatarMenu->addAction(QStringLiteral("未登录"));
+    m_avatarTitle->setEnabled(false);
+    m_avatarMenu->addSeparator();
+    m_logoutAction = m_avatarMenu->addAction(QStringLiteral("退出登录"));
+    m_logoutAction->setObjectName(QStringLiteral("act_logout"));
+    connect(m_logoutAction, &QAction::triggered, this, &VideoMenu::logout);
 
     // 连接状态直接反映到状态栏，断线时用户能立刻看到而不是"点了没反应"
     connect(NetClient::instance(), &NetClient::netStateChanged, this,
@@ -685,15 +728,92 @@ void VideoMenu::saveSettings()
     ui->lb_streamStatus->setText(QStringLiteral("设置已保存"));
 }
 
+void VideoMenu::showAvatarMenu()
+{
+    if (m_avatarMenu == nullptr)
+        return;
+
+    const vp::UserInfo user = NetClient::instance()->user();
+    m_avatarTitle->setText(user.uid > 0
+                           ? QStringLiteral("已登录：%1").arg(
+                                 user.nick.isEmpty() ? QStringLiteral("用户") : user.nick)
+                           : QStringLiteral("未登录"));
+    m_logoutAction->setEnabled(user.uid > 0);
+    m_avatarMenu->adjustSize();     // 标题文案刚更新，不重算会把长昵称裁掉
+
+    // 贴在头像下方、右边缘对齐（菜单宽度按当前内容算）
+    const QPoint anchor = ui->lb_avatar->mapToGlobal(
+                QPoint(0, ui->lb_avatar->height() + 4));
+    const int left = anchor.x() + ui->lb_avatar->width() - m_avatarMenu->sizeHint().width();
+    m_avatarMenu->popup(QPoint(left, anchor.y()));
+}
+
+void VideoMenu::logout()
+{
+    // 先收起菜单：QMenu 的 triggered 槽在菜单真正关闭之前同步执行，
+    // 后面弹确认框/登录框会开嵌套事件循环，菜单会一直挂在对话框上面。
+    if (m_avatarMenu != nullptr)
+        m_avatarMenu->close();
+
+    if (!NetClient::instance()->isLoggedIn())
+        return;                         // 未登录或重复点击
+
+    // 直播中先确认收尾：工作室/推流线程绑定的是当前会话的凭证
+    if (m_liveWindow != nullptr)
+    {
+        if (m_liveWindow->isLiving())
+        {
+            const auto choice = QMessageBox::question(
+                        this, QStringLiteral("退出登录"),
+                        QStringLiteral("正在直播，退出登录会结束当前直播，确定退出吗？"),
+                        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (choice != QMessageBox::Yes)
+                return;
+        }
+        m_liveWindow->close();          // WA_DeleteOnClose；closeEvent 负责停播、释放设备
+    }
+    m_pendingLiveStudio = false;        // 丢掉"等新凭证开工作室"的待办，防止登出后又被弹出来
+
+    // 1) 服务端吊销 token（在线时）+ 清本地会话
+    NetClient::instance()->logout();
+
+    // 2) 本机不再保留带一次性凭证的推流地址
+    forgetIssuedPushUrl();
+    ui->le_rtmpUrl->clear();
+
+    // 3) 清个人页缓存，避免登出后还显示上一个人的收藏/历史；复位到首页
+    onSocialList(0, vp::VideoList());
+    onSocialList(1, vp::VideoList());
+    refreshAccountState();
+    showPage(0);
+
+    // 4) 交给 main：关闭主界面 → 弹登录页（与首次启动同一条流程）。
+    //    不在这里直接弹登录框：主窗口还开着，会留在后台露出"未登录 + 退出登录"菜单。
+    Q_EMIT SIG_logoutRequested();
+}
+
+void VideoMenu::resumeAfterLogin()
+{
+    // 重新登录成功后重新进入主界面：刷新账号态并重载首页
+    refreshAccountState();
+    showPage(0);
+    loadHomeFeed();
+}
+
 void VideoMenu::onRelogin()
 {
-    // 先清本地会话再弹框：如果用户取消，界面应诚实显示"未登录"，而不是留着旧 uid
-    NetClient::instance()->clearSession();
+    // 先吊销旧 token 并清本地会话再弹框：如果用户取消，界面应诚实显示"未登录"，而不是留着旧 uid
+    NetClient::instance()->logout();
+    forgetIssuedPushUrl();
+    ui->le_rtmpUrl->clear();
     refreshAccountState();
 
     loadlogin login(this);
     if (login.exec() == QDialog::Accepted)
+    {
         refreshAccountState();
+        syncLiveUrlWithAccount(true);
+    }
 
     // 等一帧再请求：此时窗口完成首次布局，delegate 的列宽才算得准
     QTimer::singleShot(0, this, [this]() { loadHomeFeed(); });

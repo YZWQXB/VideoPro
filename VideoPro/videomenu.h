@@ -30,6 +30,9 @@ class ScanThread;
 class PreviewPlayer;
 class QDialog;
 class QListWidget;
+class QMenu;
+class QAction;
+class QMouseEvent;
 class QDragEnterEvent;
 class QDropEvent;
 
@@ -59,6 +62,9 @@ public:
     /// 外部投递上传任务（命令行调试与"媒体库上传到服务器"复用）
     void enqueueUpload(const QStringList &paths);
 
+    /// 退出登录后重新登录成功：刷新账号态、回到首页并重载（由 main 的登录流程调用）
+    void resumeAfterLogin();
+
     /// 外部触发目录扫描（命令行调试用）
     void scanFolder(const QString &directory);
 
@@ -78,6 +84,10 @@ public:
     /// 调试用：进电视页并触发第一个频道的点击（--tv-play 复现崩溃）
     void debugPlayFirstTvChannel();
 
+signals:
+    /// 退出登录清理完成：主窗口应关闭并回到登录页（由 main 的启动流程负责）
+    void SIG_logoutRequested();
+
 private slots:
     void onNavHome();
     void onNavLive();
@@ -94,6 +104,8 @@ private slots:
     void openLiveStudio(const QString &pushUrl);
     /// 重新登录：清掉本地会话后弹登录框
     void onRelogin();
+    /// 退出登录：吊销 token → 清会话与个人缓存 → 跳登录页
+    void logout();
 
     /// 搜索框回车 / 点「搜索」
     void onSearch();
@@ -168,6 +180,8 @@ private:
     void scanLibraryDirectory(const QString &dir);
     void refreshUploadRow(int index);
     void syncUploadButtons();
+    /// 点右上角头像：弹出账号菜单（标题 + 退出登录）
+    void showAvatarMenu();
     void showListHint(QListView *view, const QString &text, bool visible);
 
 protected:
@@ -182,6 +196,10 @@ private:
     QTimer     *m_liveTimer = nullptr;   ///< 直播广场兜底刷新（WS 断线时才会用到）
     LivePushClient *m_livePush = nullptr; ///< 直播状态推送（WebSocket）
     bool m_pendingLiveStudio = false;      ///< 已请求新凭证，等回调开工作室
+
+    QMenu  *m_avatarMenu = nullptr;        ///< 头像操作菜单（代码创建）
+    QAction *m_avatarTitle = nullptr;      ///< 菜单顶部：当前账号/未登录（不可点）
+    QAction *m_logoutAction = nullptr;     ///< "退出登录"
 
     QStandardItemModel  *m_homeModel;
     QStandardItemModel  *m_favModel;

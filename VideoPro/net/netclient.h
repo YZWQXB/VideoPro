@@ -38,6 +38,10 @@ public:
     vp::UserInfo user() const { return m_user; }
     void clearSession();
 
+    /// 退出登录：在线时先通知服务端吊销 token（C2S_LOGOUT 会删 session_token），
+    /// 随后清空本地会话。离线时只清本地，服务端 token 交给过期时间兜底。
+    void logout();
+
     void login(const QString &phone, const QString &password);
 
     /// 换一张一次性推流凭证（开播过一次后旧凭证已作废，再播前必须调用）

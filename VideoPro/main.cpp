@@ -16,6 +16,11 @@
 #include <QPointer>
 #include <QCheckBox>
 #include <QTimer>
+#include <QLabel>
+#include <QListView>
+#include <QMenu>
+#include <QAction>
+#include <QMouseEvent>
 
 #include <iostream>
 using namespace  std;
@@ -143,7 +148,8 @@ int main(int argc, char *argv[])
                               || arg1 == QStringLiteral("--live")
                               || arg1 == QStringLiteral("--live-states")
                               || arg1 == QStringLiteral("--push-long")
-                              || arg1 == QStringLiteral("--ui-check"));
+                              || arg1 == QStringLiteral("--ui-check")
+                              || arg1 == QStringLiteral("--logout-check"));
 
     if (shotLogin || shotRegister)
     {
@@ -288,6 +294,82 @@ int main(int argc, char *argv[])
         });
         QTimer::singleShot(5200, []() { qApp->quit(); });
         return a.exec();
+    }
+
+    // 调试用：--logout-check <前缀> 验证"点头像→菜单→退出登录→主界面关闭→弹登录页"
+    if (arg1 == QStringLiteral("--logout-check"))
+    {
+        NetClient::instance()->login(QStringLiteral("13900000001"), QStringLiteral("123456"));
+        auto *menu = new VideoMenu;
+        QObject::connect(menu, &VideoMenu::SIG_logoutRequested, menu, [menu]() {
+            qInfo("[logout] SIG_logoutRequested -> close main window");
+            menu->close();          // 与 main 的 lambda 行为一致
+        });
+        menu->show();
+        const QString prefix = arg2;
+
+        auto report = [menu](const char *tag) {
+            auto *lbUser = menu->findChild<QLabel *>(QStringLiteral("lb_user"));
+            auto *leUrl  = menu->findChild<QLineEdit *>(QStringLiteral("le_rtmpUrl"));
+            qInfo("[logout] %s loggedIn=%d uid=%lld user=%s pushUrl=%s",
+                  tag, int(NetClient::instance()->isLoggedIn()),
+                  static_cast<long long>(NetClient::instance()->user().uid),
+                  qPrintable(lbUser ? lbUser->text() : QString()),
+                  qPrintable(leUrl ? leUrl->text() : QString()));
+        };
+
+        QTimer::singleShot(1500, menu, [menu, report]() {
+            report("before");
+            auto *avatar = menu->findChild<QLabel *>(QStringLiteral("lb_avatar"));
+            if (avatar == nullptr)
+                return;
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(avatar->rect().center()),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(avatar->rect().center()),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(avatar, &press);
+            QCoreApplication::sendEvent(avatar, &release);
+        });
+        QTimer::singleShot(1900, menu, [menu, prefix]() {
+            auto *m = menu->findChild<QMenu *>(QStringLiteral("avatarMenu"));
+            if (m == nullptr)
+                return;
+            QStringList texts;
+            for (QAction *a : m->actions())
+                texts << (a->isSeparator() ? QStringLiteral("---") : a->text());
+            qInfo("[logout] menu visible=%d size=%dx%d actions=%s",
+                  int(m->isVisible()), m->width(), m->height(),
+                  qPrintable(texts.join(QStringLiteral(" | "))));
+            if (!prefix.isEmpty())
+                m->grab().save(prefix + QStringLiteral("_menu.png"));
+        });
+        QTimer::singleShot(2300, menu, [menu]() {
+            if (auto *act = menu->findChild<QAction *>(QStringLiteral("act_logout")))
+                act->trigger();      // 触发 logout()：清会话 → 发信号 → 关主界面
+        });
+        QTimer::singleShot(6000, []() { qApp->quit(); });   // 兜底，防止流程卡住
+
+        a.exec();                    // 主界面关闭（最后一个窗口）→ 事件循环退出
+
+        report("after-close");
+        auto *am = menu->findChild<QMenu *>(QStringLiteral("avatarMenu"));
+        qInfo("[logout] after-close mainVisible=%d menuVisible=%d activePopup=%d",
+              int(menu->isVisible()),
+              int(am != nullptr && am->isVisible()),
+              int(QApplication::activePopupWidget() != nullptr));
+
+        // 模拟 main 的登录循环：主界面关闭后弹出登录页（取消 → 退出程序）
+        loadlogin dlg;
+        dlg.show();
+        QTimer::singleShot(900, &dlg, [&dlg, prefix]() {
+            qInfo("[logout] login dialog visible=%d title=%s",
+                  int(dlg.isVisible()), qPrintable(dlg.windowTitle()));
+            if (!prefix.isEmpty())
+                dlg.grab().save(prefix + QStringLiteral("_login.png"));
+            dlg.reject();
+        });
+        dlg.exec();
+        return 0;
     }
 
     if (arg1 == QStringLiteral("--go-live"))
@@ -490,6 +572,16 @@ int main(int argc, char *argv[])
     }
 
     VideoMenu menu;
+
+    // 退出登录：关闭主界面（最后一个窗口关闭会让事件循环退出），
+    // 随后由文件末尾的登录循环回到登录页，与首次启动走同一条路。
+    bool logoutRequested = false;
+    QObject::connect(&menu, &VideoMenu::SIG_logoutRequested, &menu,
+                     [&menu, &logoutRequested]() {
+        logoutRequested = true;
+        menu.close();
+    });
+
     menu.show();
     menu.raise();
     menu.activateWindow();
@@ -653,5 +745,23 @@ int main(int argc, char *argv[])
         return a.exec();
     }
 
-    return a.exec();
+    int ret = a.exec();
+
+    // 退出登录后：主界面已关闭 → 直接回到登录页；登录成功再重新进入主界面。
+    // 取消/关闭登录页则退出程序，与首次启动时"关闭登录框即退出"保持一致。
+    while (logoutRequested)
+    {
+        logoutRequested = false;
+
+        loadlogin login;
+        if (login.exec() != QDialog::Accepted)
+            return 0;
+
+        menu.resumeAfterLogin();
+        menu.show();
+        menu.raise();
+        menu.activateWindow();
+        ret = a.exec();
+    }
+    return ret;
 }
