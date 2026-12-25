@@ -1,5 +1,6 @@
 #include "dialog.h"
 #include "loadlogin.h"
+#include "ui/previewplayer.h"
 #include "net/netclient.h"
 #include "net/livepushclient.h"
 #include "videomenu.h"
@@ -16,6 +17,8 @@
 #include <QPointer>
 #include <QCheckBox>
 #include <QTimer>
+#include <QThread>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QListView>
 #include <QMenu>
@@ -149,7 +152,9 @@ int main(int argc, char *argv[])
                               || arg1 == QStringLiteral("--live-states")
                               || arg1 == QStringLiteral("--push-long")
                               || arg1 == QStringLiteral("--ui-check")
-                              || arg1 == QStringLiteral("--logout-check"));
+                              || arg1 == QStringLiteral("--logout-check")
+                              || arg1 == QStringLiteral("--preview-abort")
+                              || arg1 == QStringLiteral("--preview-cycle"));
 
     if (shotLogin || shotRegister)
     {
@@ -370,6 +375,53 @@ int main(int argc, char *argv[])
         });
         dlg.exec();
         return 0;
+    }
+
+    // 调试用：--preview-abort <url> <delayMs> <rounds>
+    // 反复"启动预览→delay 后立即停止"，测量 stopPreview 耗时（排查线程停不下来）
+    if (arg1 == QStringLiteral("--preview-abort"))
+    {
+        const QString url = arg2;
+        const int delay = args.value(2).toInt() > 0 ? args.value(2).toInt() : 200;
+        const int rounds = args.value(3).toInt() > 0 ? args.value(3).toInt() : 8;
+        QTimer::singleShot(100, [url, delay, rounds]() {
+            for (int i = 0; i < rounds; ++i)
+            {
+                auto *p = new PreviewPlayer;
+                p->startPreview(url);
+                QThread::msleep(delay);
+                QElapsedTimer t;
+                t.start();
+                p->stopPreview();
+                qInfo("[pabort] round=%d delay=%d stop_ms=%lld running=%d",
+                      i, delay, static_cast<long long>(t.elapsed()), int(p->isRunning()));
+                delete p;
+            }
+            qApp->quit();
+        });
+        return a.exec();
+    }
+
+    // 调试用：--preview-cycle <张数> <间隔ms> 模拟鼠标连续扫过首页多张卡片
+    if (arg1 == QStringLiteral("--preview-cycle"))
+    {
+        const int count = args.value(1).toInt() > 0 ? args.value(1).toInt() : 6;
+        const int gap = args.value(2).toInt() > 0 ? args.value(2).toInt() : 300;
+        auto *menu = new VideoMenu;
+        menu->show();
+        for (int i = 0; i < count; ++i)
+        {
+            QTimer::singleShot(1500 + i * gap, menu, [menu, i]() {
+                qInfo("[cycle] hover row=%d", i);
+                menu->debugHoverRow(i);
+            });
+        }
+        QTimer::singleShot(1500 + count * gap + 1200, menu, [menu]() {
+            qInfo("[cycle] stopping previews");
+            menu->close();
+        });
+        QTimer::singleShot(1500 + count * gap + 2500, []() { qApp->quit(); });
+        return a.exec();
     }
 
     if (arg1 == QStringLiteral("--go-live"))

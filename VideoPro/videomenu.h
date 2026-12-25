@@ -65,6 +65,9 @@ public:
     /// 退出登录后重新登录成功：刷新账号态、回到首页并重载（由 main 的登录流程调用）
     void resumeAfterLogin();
 
+    /// 调试：对首页指定行触发悬停预览（模拟鼠标扫过卡片）
+    void debugHoverRow(int row);
+
     /// 外部触发目录扫描（命令行调试用）
     void scanFolder(const QString &directory);
 

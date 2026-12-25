@@ -38,6 +38,8 @@ protected:
 
 private:
     static int interruptCallback(void *opaque);
+    /// 当前执行阶段（0 初始化 / 1 打开输入 / 2 读流信息 / 3 读帧 / 4 seek 重播 / 5 清理收尾）
+    QAtomicInt m_phase{0};
 
     QString     m_url;
     QAtomicInt  m_abort;

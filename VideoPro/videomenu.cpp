@@ -639,6 +639,13 @@ void VideoMenu::debugHoverFirst()
     startHoverPreview(m_homeModel->index(0, 0));
 }
 
+void VideoMenu::debugHoverRow(int row)
+{
+    if (m_homeModel == nullptr || row < 0 || row >= m_homeModel->rowCount())
+        return;
+    startHoverPreview(m_homeModel->index(row, 0));
+}
+
 void VideoMenu::scanFolder(const QString &directory)
 {
     scanLibraryDirectory(directory);
