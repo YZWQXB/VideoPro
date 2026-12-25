@@ -1,0 +1,1 @@
+{"t0": 1798191065.94, "t1": 1798191086.07, "case": "login", "mode": "closed", "target_rps": 0, "conns": 16, "duration": 20.1, "warmup_s": 3, "measured_s": 17.1, "requests": 1822, "rps": 106.3, "errors": 0, "error_rate": 0.0, "avg_ms": 150.5, "p50_ms": 150.3, "p95_ms": 163.0, "p99_ms": 169.2, "max_ms": 176.6, "cpu_avg": 0, "cpu_max": 0, "rss_mb": 0, "error_kinds": []}

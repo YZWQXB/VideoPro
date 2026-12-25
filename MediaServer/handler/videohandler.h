@@ -37,6 +37,9 @@ void handleLiveJoin(const vp::Frame &frame, ClientSession *session);
 /// 离开直播间：观看人数 -1
 void handleLiveLeave(const vp::Frame &frame, ClientSession *session);
 
+/// 把 Redis 里累计的观看数增量批量回写 MySQL（定时器 + 退出时各调一次）
+void flushViewCounts();
+
 } // namespace videohandler
 
 #endif // VPSERVER_VIDEOHANDLER_H

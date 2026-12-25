@@ -2,14 +2,18 @@
 #include "db/db.h"
 #include "http/authhttp.h"
 #include "http/livepushserver.h"
+#include "service/cache.h"
 #include "service/liveregistry.h"
 #include "service/recordcleaner.h"
 #include "service/transcoder.h"
+#include "handler/uploadhandler.h"
+#include "handler/videohandler.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QThreadPool>
 #include <QTimer>
 #include <QSettings>
 #include <QJsonArray>
@@ -133,6 +137,14 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    // 阻塞 I/O（分片落盘、合并大文件、登录 pbkdf2）走线程池，别卡事件循环。
+    // 4 核机器：主线程 1 + 线程池 3，够用又不至于把 CPU 吃满拖慢 ffmpeg。
+    QThreadPool::globalInstance()->setMaxThreadCount(3);
+    qInfo("[main] io thread pool = %d", QThreadPool::globalInstance()->maxThreadCount());
+
+    // Redis 缓存：连不上只打警告、业务走 DB 降级，不能影响启动
+    Cache::instance().init();
+
     // 端口支持环境变量覆盖：IDE 里调试时不必去停 systemd 的常驻服务，
     // 用 VP_PORT=9100 / VP_AUTH_PORT=8181 跑到另一组端口上即可。
     const QByteArray portEnv = qgetenv("VP_PORT");
@@ -246,6 +258,26 @@ int main(int argc, char *argv[])
         });
         qInfo("[record] auto cleanup every %dh, keep %d days, dir=%s",
               everyHours, keepDays, qPrintable(recordDir));
+    }
+
+    // 观看数：播放上报只累加 Redis 计数，定时批量回写 MySQL
+    {
+        const int flushSeconds = qMax(5, Db::instance()
+                .configValue(QStringLiteral("cache/flushSeconds"), 60).toInt());
+        auto *flushTimer = new QTimer(&app);
+        flushTimer->setInterval(flushSeconds * 1000);
+        QObject::connect(flushTimer, &QTimer::timeout, &app, &videohandler::flushViewCounts);
+        flushTimer->start();
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, &videohandler::flushViewCounts);
+        qInfo("[cache] view counter flush every %ds", flushSeconds);
+    }
+
+    // 上传进度：内存里累计的分片数每 200ms 批量写一次 upload_task
+    {
+        auto *uploadFlush = new QTimer(&app);
+        uploadFlush->setInterval(200);
+        QObject::connect(uploadFlush, &QTimer::timeout, &app, &uploadhandler::flushUploadStates);
+        uploadFlush->start();
     }
 
     qInfo("[main] videopro server ready (config=%s)", qPrintable(iniPath));

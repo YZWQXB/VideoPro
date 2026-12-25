@@ -30,6 +30,10 @@ TARGET = videopro
 # 协议层与客户端共用同一份源码：改一处必须两端同时重编
 INCLUDEPATH += $$PWD/shared/protocol
 
+# Redis 缓存客户端（apt: libhiredis-dev）
+# 方案见 docs/plans/2026-12-25-redis-cache-and-concurrency-plan.md
+LIBS += -lhiredis
+
 SOURCES += \
     main.cpp \
     core/clientsession.cpp \
@@ -44,6 +48,7 @@ SOURCES += \
     handler/urlhelper.cpp \
     handler/uploadhandler.cpp \
     handler/videohandler.cpp \
+    service/cache.cpp \
     service/crypto.cpp \
     service/transcoder.cpp \
     service/recordcleaner.cpp \
@@ -63,6 +68,7 @@ HEADERS += \
     handler/urlhelper.h \
     handler/uploadhandler.h \
     handler/videohandler.h \
+    service/cache.h \
     service/crypto.h \
     service/transcoder.h \
     service/recordcleaner.h \

@@ -16,12 +16,7 @@ namespace {
 
 QString mediaBase()
 {
-    QString base = Db::instance()
-            .configValue(QStringLiteral("media/publicBase"), QString())
-            .toString();
-    while (base.endsWith(QLatin1Char('/')))
-        base.chop(1);
-    return base;
+    return publicBase();
 }
 
 QString withBase(const QString &path)

@@ -41,3 +41,19 @@ pushTls=0
 path=/var/media/live
 keepDays=7
 cleanEveryHours=1
+
+[cache]
+# Redis 读缓存开关：1=启用，0=完全旁路（回滚用；所有读直接走 DB）
+enabled=1
+host=127.0.0.1
+port=6379
+# 点播列表响应缓存秒数（只缓存 page<=3 且不带关键字）
+listTtl=15
+# 列表总数缓存秒数（翻页时免 COUNT(*)）
+totalTtl=30
+# 详情响应缓存秒数
+detailTtl=30
+# 推荐候选 id 池秒数
+recTtl=60
+# 观看数从 Redis 回写 MySQL 的间隔（秒）
+flushSeconds=60

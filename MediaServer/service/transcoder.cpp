@@ -1,4 +1,5 @@
 #include "transcoder.h"
+#include "cache.h"
 
 #include "../db/db.h"
 #include "../handler/categories.h"
@@ -205,7 +206,12 @@ void Transcoder::updateStatus(qint64 vid, int status, const QString &hlsUrl, int
     }
 
     if (!query.exec())
+    {
         qCritical("[transcode] update failed: %s", qPrintable(query.lastError().text()));
+        return;
+    }
+    // 状态/时长/hlsUrl 变了（含转码失败置 2）：详情与列表缓存都要失效
+    Cache::instance().invalidateVideo(vid);
 }
 
 int Transcoder::probeDuration(const QString &path) const{

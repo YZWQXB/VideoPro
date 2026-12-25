@@ -1,0 +1,8 @@
+uploadId=461c1ba8 chunks=256
+分片阶段耗时 2.05s（125 MiB/s）
+FINISH 合并 256MB 耗时 3171ms
+列表延迟·分片阶段: n=145  p50=2.0ms p95=5.9ms max=11.7ms
+列表延迟·合并阶段: n=256  p50=1.0ms p95=2.2ms max=302.0ms
+列表延迟·结束后  : n=13   p50=1.3ms p95=1.8ms max=1.8ms
+cleanup delete code=0
+video left=0

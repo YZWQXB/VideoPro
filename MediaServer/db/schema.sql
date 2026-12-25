@@ -39,7 +39,9 @@ CREATE TABLE IF NOT EXISTS video (
   views      INT          NOT NULL DEFAULT 0,
   created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_status_created (status, created_at),
+  KEY idx_status_category_created (status, category, created_at),   -- 分类列表 / 游标分页
   KEY idx_uid (uid),
+  FULLTEXT KEY ft_title (title) WITH PARSER ngram,                  -- 关键字搜索（>=2 字走全文索引）
   CONSTRAINT fk_video_user FOREIGN KEY (uid) REFERENCES user(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 

@@ -68,6 +68,15 @@ QString mediaUrl(const QString &path)
     return joinWith(cache().publicBase, path);
 }
 
+QString publicBase()
+{
+    refreshIfStale();
+    QString base = cache().publicBase;
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+    return base;
+}
+
 QString coverUrl(const QString &path)
 {
     refreshIfStale();

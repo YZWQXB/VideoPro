@@ -1,13 +1,22 @@
 #include "authhandler.h"
+#include "urlhelper.h"
 
 #include "../core/clientsession.h"
 
 #include "../core/router.h"
 #include "../db/db.h"
+#include "../service/cache.h"
 #include "../service/crypto.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QPointer>
+#include <QThreadPool>
+#include <QTimer>
+
+#include <functional>
+#include <memory>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSqlError>
@@ -33,6 +42,32 @@ bool isValidAuthKey(const QString &key)
     static const QRegularExpression re(QStringLiteral("^[0-9a-fA-F]{64}$"));
     return re.match(key).hasMatch();
 }
+
+/// 把阻塞计算丢到线程池（登录的 pbkdf2 哈希），避免卡住单线程事件循环
+class HashTask : public QRunnable
+{
+public:
+    explicit HashTask(std::function<void()> fn) : m_fn(std::move(fn)) {}
+    void run() override { m_fn(); }
+
+private:
+    std::function<void()> m_fn;
+};
+
+constexpr int kLoginFailMax = 10;        // 同一手机号 5 分钟内最多失败 10 次
+constexpr int kLoginFailWindowSec = 300;
+
+/// 登录工作线程回传的结果（token/推流凭据都在工作线程里建好，主线程只负责回包）
+struct LoginOutcome
+{
+    bool pass = false;
+    bool internalError = false;
+    QString token;
+    QString stream;
+    QString pushToken;
+    QString pushUrl;
+    QString pushExpireAt;
+};
 
 QString defaultNick(const QString &phone)
 {
@@ -199,6 +234,20 @@ void authhandler::handleLogin(const vp::Frame &frame, ClientSession *session)
         return;
     }
 
+    // 登录失败限流：同一手机号 5 分钟内失败 10 次后直接拒绝，避免 pbkdf2 被刷
+    // （Redis 不可用时跳过，不影响正常登录）
+    const QString failKey = QStringLiteral("vp:lfb:%1").arg(phone);
+    if (Cache::instance().usable())
+    {
+        QString fails;
+        if (Cache::instance().get(failKey, &fails) && fails.toInt() >= kLoginFailMax)
+        {
+            router::replyError(session, frame.cmd, vp::ERR_BAD_CREDENTIAL,
+                               QStringLiteral("登录尝试过于频繁，请稍后再试"));
+            return;
+        }
+    }
+
     QSqlQuery query(Db::instance().database());
     query.prepare(QStringLiteral(
                       "SELECT id, nick, pwd_hash, pwd_salt FROM user WHERE phone = ?"));
@@ -220,46 +269,134 @@ void authhandler::handleLogin(const vp::Frame &frame, ClientSession *session)
     const QString storedHash = query.value(2).toString();
     const QString salt = query.value(3).toString();
 
-    if (!crypto::safeEquals(crypto::pbkdf2Hex(authKey, salt), storedHash))
-    {
-        router::replyError(session, frame.cmd, vp::ERR_BAD_CREDENTIAL,
-                           QStringLiteral("账号或密码错误"));
-        return;
-    }
+    // pbkdf2 是故意慢的（几十毫秒级），而且密码通过后要写 session_token + push_ticket
+    // 两条记录（各自一个事务提交，在这台磁盘上几十毫秒）。整条链路都丢到线程池，
+    // 主线程只做回包：否则高并发登录时列表/心跳全被写事务堵在后面。
+    // 配置项按首次登录时读一次（改配置需重启，与 mediaRoot 一致）。
+    static const int pushMinutes = qMax(1, Db::instance()
+            .configValue(QStringLiteral("live/pushTicketMinutes"), 10).toInt());
+    static const bool pushTls = Db::instance()
+            .configValue(QStringLiteral("rtmp/pushTls"), 0).toInt() != 0;
+    static const int pushPort = Db::instance()
+            .configValue(QStringLiteral("rtmp/pushPort"), pushTls ? 1936 : 1935).toInt();
+    static const QString pushPrefix = []() {
+        QString host = publicBase();
+        host.remove(QRegularExpression(QStringLiteral("^https?://")));
+        host = host.section(QLatin1Char('/'), 0, 0).section(QLatin1Char(':'), 0, 0);
+        return QStringLiteral("%1://%2:%3/live/")
+                .arg(pushTls ? QStringLiteral("rtmps") : QStringLiteral("rtmp"), host)
+                .arg(pushPort);
+    }();
 
-    // 不用 QUuid::WithoutBraces（Qt 5.11+ 才有），手动去括号，兼容更老的 Qt
-    QString token = QUuid::createUuid().toString();
-    token.remove(QLatin1Char('{'));
-    token.remove(QLatin1Char('}'));
+    const QPointer<ClientSession> guard(session);
+    const auto outcome = std::make_shared<LoginOutcome>();
+    QThreadPool::globalInstance()->start(new HashTask([=]() {
+        outcome->pass = crypto::safeEquals(crypto::pbkdf2Hex(authKey, salt), storedHash);
+        if (outcome->pass)
+        {
+            QSqlDatabase db = Db::instance().workerDatabase();
+            if (!db.isOpen())
+            {
+                outcome->internalError = true;
+            }
+            else
+            {
+                // 不用 QUuid::WithoutBraces（Qt 5.11+ 才有），手动去括号
+                QString token = QUuid::createUuid().toString();
+                token.remove(QLatin1Char('{'));
+                token.remove(QLatin1Char('}'));
 
-    QSqlQuery insert(Db::instance().database());
-    insert.prepare(QStringLiteral(
-                       "INSERT INTO session_token (token, uid, expire_at) "
-                       "VALUES (?, ?, NOW() + INTERVAL 7 DAY)"));
-    insert.addBindValue(token);
-    insert.addBindValue(uid);
+                QSqlQuery ins(db);
+                ins.prepare(QStringLiteral(
+                                "INSERT INTO session_token (token, uid, expire_at) "
+                                "VALUES (?, ?, NOW() + INTERVAL 7 DAY)"));
+                ins.addBindValue(token);
+                ins.addBindValue(uid);
+                if (!ins.exec())
+                {
+                    qCritical("[auth] insert token failed: %s", qPrintable(ins.lastError().text()));
+                    outcome->internalError = true;
+                }
+                else
+                {
+                    outcome->token = token;
 
-    if (!execOrFail(insert, frame, session, "insert token"))
-        return;
+                    // 一次性推流凭据（原 issuePushTicket 的入库部分）
+                    const QString stream = QStringLiteral("u%1_%2").arg(uid).arg(crypto::randomHex(8));
+                    const QString pushToken = crypto::randomHex(16);
+                    QSqlQuery tk(db);
+                    tk.prepare(QStringLiteral(
+                                   "INSERT INTO push_ticket (uid, stream_name, push_token, expire_at) "
+                                   "VALUES (?, ?, ?, NOW() + INTERVAL ? MINUTE)"));
+                    tk.addBindValue(uid);
+                    tk.addBindValue(stream);
+                    tk.addBindValue(pushToken);
+                    tk.addBindValue(pushMinutes);
+                    if (tk.exec())
+                    {
+                        outcome->stream = stream;
+                        outcome->pushToken = pushToken;
+                        outcome->pushExpireAt = QDateTime::currentDateTime()
+                                .addSecs(pushMinutes * 60)
+                                .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+                        outcome->pushUrl = pushPrefix + stream + QStringLiteral("__") + pushToken;
+                    }
+                    else
+                    {
+                        // 推流凭据失败不阻塞登录（与原来一致：登录成功但没有开播凭据字段）
+                        qCritical("[push] issue ticket failed: %s", qPrintable(tk.lastError().text()));
+                    }
+                }
+            }
+        }
 
-    session->setAuth(uid, token);
+        QTimer::singleShot(0, qApp, [=]() {
+            ClientSession *sess = guard.data();
+            if (sess == nullptr)
+                return;                             // 连接已断开
 
-    QJsonObject out;
-    out.insert(QStringLiteral("token"), token);
-    out.insert(QStringLiteral("uid"), static_cast<double>(uid));
-    out.insert(QStringLiteral("nick"), nick);
-    out.insert(QStringLiteral("expireDays"), 7);
+            if (!outcome->pass)
+            {
+                if (Cache::instance().usable())
+                {
+                    qint64 failed = 0;
+                    if (Cache::instance().incr(failKey, &failed) && failed == 1)
+                        Cache::instance().expire(failKey, kLoginFailWindowSec);
+                }
+                router::replyError(sess, frame.cmd, vp::ERR_BAD_CREDENTIAL,
+                                   QStringLiteral("账号或密码错误"));
+                return;
+            }
+            if (outcome->internalError)
+            {
+                router::replyError(sess, frame.cmd, vp::ERR_INTERNAL, QStringLiteral("会话创建失败"));
+                return;
+            }
+            if (Cache::instance().usable())
+                Cache::instance().del(failKey);
 
-    // 一次性推流凭证：客户端开播前直接用它拼 rtmps 地址，不再硬编码密钥
-    const QJsonObject ticket = issuePushTicket(uid);
-    for (auto it = ticket.constBegin(); it != ticket.constEnd(); ++it)
-    {
-        if (it.key() != QLatin1String("code") && it.key() != QLatin1String("message"))
-            out.insert(it.key(), it.value());
-    }
+            sess->setAuth(uid, outcome->token);
+            // token 写进 Redis，后续请求的鉴权先查这个（与库里的 7 天有效期对齐）
+            Cache::instance().setEx(QStringLiteral("vp:token:%1").arg(outcome->token),
+                                    QString::number(uid), 7 * 86400);
 
-    qInfo("[auth] login ok uid=%lld", static_cast<long long>(uid));
-    router::reply(session, frame.cmd, out);
+            QJsonObject out;
+            out.insert(QStringLiteral("token"), outcome->token);
+            out.insert(QStringLiteral("uid"), static_cast<double>(uid));
+            out.insert(QStringLiteral("nick"), nick);
+            out.insert(QStringLiteral("expireDays"), 7);
+            if (!outcome->stream.isEmpty())
+            {
+                out.insert(QStringLiteral("pushStream"), outcome->stream);
+                out.insert(QStringLiteral("pushToken"), outcome->pushToken);
+                out.insert(QStringLiteral("pushExpireAt"), outcome->pushExpireAt);
+                out.insert(QStringLiteral("pushUrl"), outcome->pushUrl);
+            }
+
+            qInfo("[auth] login ok uid=%lld", static_cast<long long>(uid));
+            router::reply(sess, frame.cmd, out);
+        });
+    }));
 }
 
 void authhandler::handleLogout(const vp::Frame &frame, ClientSession *session)
@@ -278,6 +415,8 @@ void authhandler::handleLogout(const vp::Frame &frame, ClientSession *session)
     if (!execOrFail(query, frame, session, "delete token"))
         return;
 
+    // 服务端 token 吊销后同步删缓存，避免"已登出还能用旧 token"
+    Cache::instance().del(QStringLiteral("vp:token:%1").arg(token));
     session->clearAuth();
     router::reply(session, frame.cmd, QJsonObject());
 }

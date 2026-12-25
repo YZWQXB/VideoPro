@@ -2,6 +2,7 @@
 #include "clientsession.h"
 
 #include "../db/db.h"
+#include "../service/cache.h"
 #include "../handler/authhandler.h"
 #include "../handler/socialhandler.h"
 #include "../handler/uploadhandler.h"
@@ -143,9 +144,30 @@ bool router::requireAuth(const vp::Frame &frame, ClientSession *session, qint64 
         }
     }
 
+    // Redis token 缓存：跨连接/跨重启仍可命中；LOGOUT 时主动删除，吊销立即生效
+    if (Cache::instance().usable())
+    {
+        QString cached;
+        if (Cache::instance().get(QStringLiteral("vp:token:%1").arg(token), &cached))
+        {
+            const qint64 cachedUid = cached.toLongLong();
+            if (session->isAuthed() && session->uid() != cachedUid)
+            {
+                replyError(session, frame.cmd, vp::ERR_TOKEN_INVALID,
+                           QStringLiteral("连接身份与 token 不一致"));
+                return false;
+            }
+            session->setAuth(cachedUid, token);
+            if (uid != nullptr)
+                *uid = cachedUid;
+            return true;
+        }
+    }
+
     QSqlQuery query(Db::instance().database());
     query.prepare(QStringLiteral(
-                      "SELECT uid FROM session_token WHERE token = ? AND expire_at > NOW()"));
+                      "SELECT uid, TIMESTAMPDIFF(SECOND, NOW(), expire_at) "
+                      "FROM session_token WHERE token = ? AND expire_at > NOW()"));
     query.addBindValue(token);
 
     if (!query.exec())
@@ -162,6 +184,14 @@ bool router::requireAuth(const vp::Frame &frame, ClientSession *session, qint64 
     }
 
     const qint64 tokenUid = query.value(0).toLongLong();
+
+    // 回填 Redis，TTL 与数据库里的过期时间对齐
+    const int ttlSec = query.value(1).toInt();
+    if (Cache::instance().usable() && ttlSec > 0)
+    {
+        Cache::instance().setEx(QStringLiteral("vp:token:%1").arg(token),
+                                QString::number(tokenUid), ttlSec);
+    }
 
     // 一条连接只能用一个身份：换号登录却复用旧连接时，必须重建会话
     if (session->isAuthed() && session->uid() != tokenUid)

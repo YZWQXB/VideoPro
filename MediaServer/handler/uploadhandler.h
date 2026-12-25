@@ -16,6 +16,9 @@ void handleChunk(const vp::Frame &frame, ClientSession *session);
 /// 收尾：校验完整性、按序合并、写 video 表、触发转码
 void handleFinish(const vp::Frame &frame, ClientSession *session);
 
+/// 定时把内存里的上传进度刷回 upload_task（main 里 200ms 定时调用）
+void flushUploadStates();
+
 } // namespace uploadhandler
 
 #endif // VPSERVER_UPLOADHANDLER_H

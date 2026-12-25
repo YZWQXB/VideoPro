@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QSettings>
 #include <QSqlError>
+#include <QThread>
 
 namespace {
 const char *kConnectionName = "videopro_main";
@@ -42,11 +43,16 @@ bool Db::open(const QString &iniPath, QString *error)
         m_db = QSqlDatabase::addDatabase(QStringLiteral("QMYSQL"),
                                          QString::fromLatin1(kConnectionName));
 
-    m_db.setHostName(ini.value(QStringLiteral("mysql/host"), QStringLiteral("127.0.0.1")).toString());
-    m_db.setPort(ini.value(QStringLiteral("mysql/port"), 3306).toInt());
-    m_db.setDatabaseName(ini.value(QStringLiteral("mysql/database"), QStringLiteral("videopro")).toString());
-    m_db.setUserName(ini.value(QStringLiteral("mysql/user")).toString());
-    m_db.setPassword(ini.value(QStringLiteral("mysql/password")).toString());
+    m_host = ini.value(QStringLiteral("mysql/host"), QStringLiteral("127.0.0.1")).toString();
+    m_port = ini.value(QStringLiteral("mysql/port"), 3306).toInt();
+    m_dbName = ini.value(QStringLiteral("mysql/database"), QStringLiteral("videopro")).toString();
+    m_user = ini.value(QStringLiteral("mysql/user")).toString();
+    m_pass = ini.value(QStringLiteral("mysql/password")).toString();
+    m_db.setHostName(m_host);
+    m_db.setPort(m_port);
+    m_db.setDatabaseName(m_dbName);
+    m_db.setUserName(m_user);
+    m_db.setPassword(m_pass);
     // 长时间空闲后 MySQL 会主动断开会话，自动重连省掉一次人工重启
     m_db.setConnectOptions(QStringLiteral("MYSQL_OPT_RECONNECT=1"));
 
@@ -63,6 +69,31 @@ bool Db::open(const QString &iniPath, QString *error)
           qPrintable(m_db.hostName()),
           m_db.port());
     return true;
+}
+
+QSqlDatabase Db::workerDatabase()
+{
+    // 连接名带线程 id：同一个工作线程复用一条连接，不同线程互不共享
+    const QString name = QStringLiteral("videopro_worker_%1")
+            .arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
+    if (QSqlDatabase::contains(name))
+    {
+        QSqlDatabase db = QSqlDatabase::database(name);
+        if (!db.isOpen() && !db.open())
+            qCritical("[db] worker reopen failed: %s", qPrintable(db.lastError().text()));
+        return db;
+    }
+
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QMYSQL"), name);
+    db.setHostName(m_host);
+    db.setPort(m_port);
+    db.setDatabaseName(m_dbName);
+    db.setUserName(m_user);
+    db.setPassword(m_pass);
+    db.setConnectOptions(QStringLiteral("MYSQL_OPT_RECONNECT=1"));
+    if (!db.open())
+        qCritical("[db] worker connect failed: %s", qPrintable(db.lastError().text()));
+    return db;
 }
 
 bool Db::isOpen() const
