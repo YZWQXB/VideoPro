@@ -1,34 +1,34 @@
 #pragma once
 
+#include <QOpenGLWidget>
+#include <QImage>
+#include <QMutex>
 
-// 包含必要的头文件
-#include <QOpenGLWidget>// 包含Qt中用于创建OpenGL小部件的头文件
-#include <QOpenGLFunctions>// 包含Qt中用于处理OpenGL函数的头文件
-#include <QImage>// 包含Qt中用于处理图像的头文件
-
-// 自定义的OpenGL窗口小部件
-class MyOpenGLWidget : public QOpenGLWidget, protected QOpenGLFunctions
+// 自定义的 OpenGL 画面控件（播放窗口 / 直播预览 / 摄像头小窗共用）
+//
+// 之前这里手写固定管线：initializeGL 里 glGenTextures，paintGL 里每帧
+// glTexImage2D 重新分配纹理再 glBegin/glEnd 画四边形。工程里同时存在三个
+// 独立的 QOpenGLWidget 上下文，NVIDIA 驱动在多上下文 + 每帧重新分配显存 +
+// 固定管线的组合下会偶发 0xc0000005（nvoglv32.dll）。
+// 现在统一交给 QPainter(Qt 的 GL paint engine)绘制：它会复用纹理、校验
+// 数据格式，并且不碰固定管线状态。图像本身用互斥锁做跨线程保护。
+class MyOpenGLWidget : public QOpenGLWidget
 {
-    Q_OBJECT// 声明Qt元对象系统，允许使用信号和槽机制
+    Q_OBJECT
 
 public:
-    // 构造函数
     MyOpenGLWidget(QWidget *parent = nullptr) : QOpenGLWidget(parent) {}
-    // 用于设置图像
-    void slot_setImage(QImage img );
+    // 设置图像并触发重绘；可从任意线程调用
+    void slot_setImage(QImage img);
 
 protected:
-    // OpenGL初始化函数，用于初始化OpenGL状态和对象
     void initializeGL() override;
-    // OpenGL绘制函数，用于渲染OpenGL场景
     void paintGL() override;
-    // OpenGL大小变化函数，用于处理窗口大小改变事件
     void resizeGL(int w, int h) override;
-    // 获取图像缩放后的大小
-    QSize getImageScaledSize( QSize size);
+    // 等比缩放后的画面尺寸
+    QSize getImageScaledSize(QSize size);
+
 private:
-    QImage m_image;// 存储图像数据的成员变量
-    GLuint m_texture;// 存储OpenGL纹理对象标识符的成员变量
+    QMutex m_imageMutex;
+    QImage m_image;
 };
-
-
