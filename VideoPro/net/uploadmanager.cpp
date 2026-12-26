@@ -33,13 +33,44 @@ int UploadManager::addFiles(const QStringList &paths, const QString &category)
         if (!info.isFile() || info.size() <= 0)
             continue;
 
-        // 同一路径不重复入队，避免拖两次就传两遍
-        bool exists = false;
-        for (const Task &task : m_tasks)
-            if (task.path == path)
-                exists = true;
-        if (exists)
+        // 同一路径：只有“还在队列里没走完”的任务才跳过（等待/上传中/转码中），
+        // 避免一次任务还没结束就被重复入队。
+        // 已完成/已失败的旧任务不再挡路：视频在首页被删掉后想重新上传同一文件，
+        // 需要让这个路径能再次入队（之前按路径一刀切跳过，所以删了也传不了）。
+        int existing = -1;
+        bool inFlight = false;
+        for (int i = 0; i < m_tasks.size(); ++i)
+        {
+            if (m_tasks[i].path != path)
+                continue;
+            if (m_tasks[i].state == Waiting || m_tasks[i].state == Uploading
+                    || m_tasks[i].state == Transcoding)
+                inFlight = true;
+            else
+                existing = i;      // Done / Failed：记住最后一条可复用的记录
+        }
+        if (inFlight)
             continue;
+
+        if (existing >= 0)
+        {
+            // 原地重置成一条新的上传任务，不新增表格行（同一文件只保留一行）
+            Task &task = m_tasks[existing];
+            const qint64 oldSize = task.size;
+            task.name = info.fileName();
+            task.title = info.completeBaseName();
+            task.category = category;
+            task.size = info.size();
+            task.uploadId.clear();
+            task.chunkTotal = 0;
+            task.chunkDone = 0;
+            task.sentBytes = 0;
+            task.state = Waiting;
+            m_totalBytes += task.size - oldSize;
+            emit taskUpdated(existing, QStringLiteral("等待中"), 0);
+            ++added;
+            continue;
+        }
 
         Task task;
         task.path = path;

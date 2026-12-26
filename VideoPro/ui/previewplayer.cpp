@@ -24,9 +24,11 @@ PreviewPlayer::PreviewPlayer(QObject *parent) :
     QThread(parent),
     m_abort(0)
 {
-    // 非阻塞停止后，对象不能由调用方立刻 delete（线程可能还在收尾）。
-    // 线程真正结束（finished 在退出前发出）后，由主线程事件循环 deleteLater 回收。
-    connect(this, &QThread::finished, this, &QObject::deleteLater);
+    // 注意：不要在这里连 finished -> deleteLater 自毁。
+    // VideoMenu 的 m_previews 存的是裸指针，线程自己先结束（开流失败/被取消）时
+    // 对象被删掉而表里还留着指针，下一次 stopHoverPreview 调 disconnect(player,...)
+    // 就在 QObject::disconnect 里访问已释放内存（Qt5Cored 0xc0000005）。
+    // 生命周期统一由创建者管理：startHoverPreview 里 finished 时先摘表再 deleteLater。
 }
 
 PreviewPlayer::~PreviewPlayer()

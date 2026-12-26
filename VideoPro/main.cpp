@@ -399,7 +399,7 @@ int main(int argc, char *argv[])
                 qInfo("[pabort] round=%d delay=%d stop_ms=%lld finished=%d",
                       i, delay, static_cast<long long>(t.elapsed()), int(done));
                 if (done)
-                    delete p;                // 未退出则让它 finished 后自毁，不能强删
+                    delete p;                // 未退出则留给进程退出，不能强删
             }
             qApp->quit();
         });

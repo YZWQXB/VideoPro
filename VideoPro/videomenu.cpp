@@ -411,7 +411,10 @@ void VideoMenu::connectNav()
     // ---- 上传队列 ----
     m_uploads = new UploadManager(this);
     connect(ui->pb_startUpload, &QPushButton::clicked, this, [this]() {
-        if (m_uploads->count() == 0)
+        // 队列里没有等待/正在传的任务时，这次点击先让用户选文件。
+        // 原来只在 count()==0 时才弹选择框：传完一轮后（旧任务还留在表里）
+        // 再点“开始上传”弹不出选择框，删掉视频后想重传同一文件也就无从入口。
+        if (!m_uploads->hasPending() && !m_uploads->isBusy())
         {
             const QStringList files = QFileDialog::getOpenFileNames(
                         this, QStringLiteral("选择要上传的视频"), QString(),
@@ -1378,7 +1381,14 @@ void VideoMenu::addUploadFiles(const QStringList &paths)
 
     const int added = m_uploads->addFiles(paths, category);
     if (added <= 0)
+    {
+        // 之前这里静默 return：同一路径的旧任务（哪怕已完成）会挡住重新入队，
+        // 用户点了/拖了文件却没有任何反应，看起来就是“传过一次就再也传不了”。
+        QMessageBox::information(this, QStringLiteral("未加入上传队列"),
+                                 QStringLiteral("选中的文件正在上传队列里（等待中 / 上传中 / 转码中），\n"
+                                                "请等它结束或先取消后再试；也请确认选的是有效的视频文件。"));
         return;
+    }
 
     showPage(6);                 // 直接跳到上传页，让用户看到队列
     syncUploadButtons();
@@ -2006,6 +2016,21 @@ void VideoMenu::startHoverPreview(const QModelIndex &index)
         item->setData(true, VideoCardDelegate::RolePlaying);
     });
 
+    // 线程生命周期统一由这里管：预览先自己结束（开流失败/超时/被取消）时，
+    // 必须先从 m_previews 摘掉，再 deleteLater；否则表里留下悬空指针，
+    // 下一次 stopHoverPreview 调 disconnect(player,...) 会在
+    // QObject::disconnect 里访问已释放对象（Qt5Cored 0xc0000005 崩溃的根因）。
+    connect(player, &QThread::finished, this, [this, player, row, model]() {
+        if (m_previews.value(row) == player)
+            m_previews.remove(row);
+        if (m_hoverRow == row && m_hoverModel == model)
+        {
+            m_hoverRow = -1;
+            m_hoverModel = nullptr;
+        }
+        player->deleteLater();
+    });
+
     Q_UNUSED(live)
     player->startPreview(url);
 }
@@ -2030,9 +2055,9 @@ void VideoMenu::stopHoverPreview()
     {
         if (player == nullptr)
             continue;
-        disconnect(player, nullptr, this, nullptr);
-        // 非阻塞停止：只置 abort 标志，线程退出后经 finished -> deleteLater 自毁。
-        // 这里不能再 deleteLater（线程还没退时析构会触发 QThread abort）。
+        // 只断 frameReady；不能断这个对象的全部信号——startHoverPreview 里挂在
+        // finished 上的“摘表 + deleteLater”也要保留，否则线程退出后对象没人回收。
+        disconnect(player, &PreviewPlayer::frameReady, this, nullptr);
         player->stopPreview();
     }
 }
