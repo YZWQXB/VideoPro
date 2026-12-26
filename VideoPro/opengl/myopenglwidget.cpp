@@ -1,23 +1,22 @@
 #include "myopenglwidget.h"
 
-#include <QDebug>
 #include <QMetaObject>
 #include <QMutexLocker>
 #include <QPainter>
 #include <QThread>
 
-void MyOpenGLWidget::initializeGL()
+MyOpenGLWidget::MyOpenGLWidget(QWidget *parent)
+    : QWidget(parent)
 {
-    // 不再手工创建纹理 / 设置 GL 状态：QPainter 的 GL paint engine
-    // 会自己管理纹理，并且会在每次 begin() 时保存和恢复 GL 状态。
-    // 混用裸 GL 调用和 QPainter 是之前驱动状态错乱的诱因之一。
+    // 每帧整幅重画，不需要系统先擦背景；不设的话 25fps 下每帧多一次无用的清屏
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
 }
 
-void MyOpenGLWidget::paintGL()
+void MyOpenGLWidget::paintEvent(QPaintEvent *)
 {
-    // 取一份快照即可（QImage 隐式共享，锁内只是一次引用计数操作）。
-    // 不加锁时，采集/解码线程可能在 glTexImage2D 读 m_image.bits() 的
-    // 同时 detach 或析构它，驱动读到无效指针就会 0xc0000005。
+    // 取一份快照（QImage 隐式共享，锁内只是一次引用计数操作）。
+    // 不加锁时，解码线程可能在绘制读 bits() 的同时释放旧帧，读到野指针。
     QImage snap;
     {
         QMutexLocker locker(&m_imageMutex);
@@ -29,33 +28,20 @@ void MyOpenGLWidget::paintGL()
     if (snap.isNull() || snap.width() <= 0 || snap.height() <= 0)
         return;
 
-    // Qt 的绘制引擎对 32 位图像走最稳的路径；其它格式先统一转换，
-    // 避免行宽/像素格式不匹配导致越界读。
-    switch (snap.format())
-    {
-    case QImage::Format_RGB32:
-    case QImage::Format_ARGB32:
-    case QImage::Format_ARGB32_Premultiplied:
-        break;
-    default:
-        snap = snap.convertToFormat(QImage::Format_RGB32);
-        break;
-    }
-    if (snap.isNull())
-        return;
-
     const QSize drawSize = getImageScaledSize(snap.size());
     if (drawSize.isEmpty())
         return;
-    const QRect target((width() - drawSize.width()) / 2,
-                       (height() - drawSize.height()) / 2,
-                       drawSize.width(), drawSize.height());
-    painter.drawImage(target, snap);
-}
-
-void MyOpenGLWidget::resizeGL(int w, int h)
-{
-    qDebug() << __func__ << QSize(w, h);
+    const QPoint topLeft((width() - drawSize.width()) / 2,
+                         (height() - drawSize.height()) / 2);
+    if (drawSize == snap.size())
+    {
+        painter.drawImage(topLeft, snap);
+    }
+    else
+    {
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(QRect(topLeft, drawSize), snap);
+    }
 }
 
 void MyOpenGLWidget::slot_setImage(QImage img)
@@ -63,7 +49,8 @@ void MyOpenGLWidget::slot_setImage(QImage img)
     if (img.isNull())
         return;
 
-    // 统一成 32 位：避免 QPainter 的 GL 引擎按其它步长上传纹理
+    // 统一成 32 位：解码/采集端给的都是 RGB32，异常格式在这里归一化，
+    // 光栅绘制时不再需要逐帧判断格式。
     switch (img.format())
     {
     case QImage::Format_RGB32:
@@ -80,8 +67,7 @@ void MyOpenGLWidget::slot_setImage(QImage img)
         m_image = img;
     }
 
-    // QWidget::update() 只能在 GUI 线程调用；采集线程直接调会踩 Qt 的
-    // 线程断言，也可能把重绘事件投到正在销毁的上下文上。
+    // QWidget::update() 只能在 GUI 线程调用；采集线程直接调会踩 Qt 的线程断言
     if (QThread::currentThread() == thread())
         update();
     else
