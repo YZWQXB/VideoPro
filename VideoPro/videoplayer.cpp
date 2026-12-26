@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QCoreApplication>
+#include <QAtomicInt>
 #include <time.h>
 
 #define FLUSH_DATA "FLUSH"
@@ -38,12 +39,18 @@ typedef struct {
     bool connected;
     bool *quit;     // 指向 VideoState::quit：停止播放时立刻打断阻塞中的网络读
     int  *seekFlag; // 指向 VideoState::seek_req：跳转时也要立刻打断，否则要等这次读超时
+    QAtomicInt *phase; // 播放阶段：<3 为打开流阶段（不响应中断），>=3 已开流
 } Runner;
 
 // 回调函数
 int interrupt_callback(void *p)
 {
     Runner *r = (Runner *)p;
+    // 打开流阶段不响应中断：FFmpeg 4.2 在 HTTPS 打开路径里收到中断回调返回 1
+    // 会原地忙等（实测 2.5 秒被调用 4700 万次仍卡在 open），线程永远退不出来。
+    // 这一阶段交给 timeout/rw_timeout 兜底，开流成功后再响应 quit/seek。
+    if (r->phase != nullptr && r->phase->loadAcquire() < 3)
+        return 0;
     // 已经请求停止：无论处于什么阶段都要立刻返回，否则 av_read_frame 会一直阻塞，
     // stop(true) 里等 readThreadFinished 的死循环就永远退不出来（表现为点关闭没反应/进程退不掉）
     if (r->quit != nullptr && *r->quit)
@@ -108,6 +115,23 @@ int video_thread(void *arg)
     img_convert_ctx = sws_getContext(pCodecCtx->width, pCodecCtx->height,
                                      pCodecCtx->pix_fmt, pCodecCtx->width, pCodecCtx->height,
                                      AV_PIX_FMT_RGB32, SWS_BICUBIC, NULL, NULL, NULL);
+    // 实测崩溃：网络被打断时 avformat_find_stream_info 只打一行
+    // "Could not find codec parameters ... unspecified size" 仍返回 0，
+    // 上下文宽高为 0 / 像素格式为 NONE，sws_getContext 触发
+    // "Assertion desc failed at src/libswscale/swscale_internal.h" 直接 abort。
+    // 参数不完整或 sws 创建失败就立刻收尾，绝不带着空上下文去 sws_scale。
+    if (img_convert_ctx == nullptr
+            || pCodecCtx->width <= 0 || pCodecCtx->height <= 0)
+    {
+        qWarning("[player] 视频参数无效(%dx%d, fmt=%d)，解码线程退出",
+                 pCodecCtx->width, pCodecCtx->height, int(pCodecCtx->pix_fmt));
+        if (img_convert_ctx != nullptr)
+            sws_freeContext(img_convert_ctx);
+        av_frame_free(&pFrame);
+        av_frame_free(&pFrameRGB);
+        is->videoThreadFinished = true;
+        return 0;
+    }
     numBytes = avpicture_get_size(AV_PIX_FMT_RGB32,
                                   pCodecCtx->width,pCodecCtx->height);
     out_buffer_rgb = (uint8_t *) av_malloc(numBytes * sizeof(uint8_t));
@@ -280,6 +304,7 @@ void VideoPlayer::  run()
     memset ( &m_videoState , 0 , sizeof(VideoState) );
     m_videoState.quit = pendingQuit;
     m_videoState.volume = m_volume;
+    m_phase.storeRelease(1);
 
     //使用这个函数完成编码器和解码器的初始化，只有初始化了编码器和解码器才能正常使用，否则会在
     //打开编解码器的时候失败。
@@ -302,6 +327,7 @@ void VideoPlayer::  run()
     input_runner.connected = false;
     input_runner.quit = &m_videoState.quit;
     input_runner.seekFlag = &m_videoState.seek_req;
+    input_runner.phase = &m_phase;
     //3. 打开视频文件
     // rw_timeout：给网络读设上限，避免卡死时读线程一直停在 av_read_frame。
     // 注意不能设太小：HLS 单个切片可能十几 MB，0.5 秒会被截断，
@@ -322,7 +348,9 @@ void VideoPlayer::  run()
         av_dict_set(&openOpts, "rw_timeout", "10000000", 0);   // 10s
         av_dict_set(&openOpts, "timeout", "10000000", 0);
     }
+    m_phase.storeRelease(2);          // 进入打开流阶段：中断回调在 <3 时不响应
     int res = avformat_open_input(&pFormatCtx, file_path, NULL, &openOpts);
+    m_phase.storeRelease(3);          // 开流已返回，后续阶段恢复响应 quit/seek
     av_dict_free(&openOpts);
     if( res < 0 )
     {
@@ -341,10 +369,25 @@ void VideoPlayer::  run()
     {
         input_runner.connected = true;
     }
+
+    // 打开期间已经被要求停止：不等后续流程，直接收尾退出
+    if (m_videoState.quit)
+    {
+        avformat_close_input(&pFormatCtx);
+        m_videoState.readThreadFinished = true;
+        m_playerState = PlayerState::Stop;
+        Q_EMIT SIG_PlayerStateChanged(PlayerState::Stop);
+        return;
+    }
+
     //3.1 获取视频文件信息
-    if (avformat_find_stream_info(pFormatCtx, NULL) < 0)
+    if (avformat_find_stream_info(pFormatCtx, NULL) < 0 || m_videoState.quit)
     {
         qDebug()<<"Could't find stream infomation.";
+        avformat_close_input(&pFormatCtx);
+        m_videoState.readThreadFinished = true;
+        m_playerState = PlayerState::Stop;
+        Q_EMIT SIG_PlayerStateChanged(PlayerState::Stop);
         return;
     }
     //4.查找文件中的视频流
@@ -363,6 +406,10 @@ void VideoPlayer::  run()
     if (find_stream_index(pFormatCtx, &videoStream, &audioStream) == -1)
     {
         qDebug()<<"Couldn't find stream index" ;
+        avformat_close_input(&pFormatCtx);
+        m_videoState.readThreadFinished = true;
+        m_playerState = PlayerState::Stop;
+        Q_EMIT SIG_PlayerStateChanged(PlayerState::Stop);
         return;
     }
     m_videoState.pFormatCtx = pFormatCtx;
@@ -380,11 +427,34 @@ void VideoPlayer::  run()
         pCodec = avcodec_find_decoder(pCodecCtx->codec_id);
         if (pCodec == NULL) {
             qDebug()<< "Codec not found." ;
+            avformat_close_input(&pFormatCtx);
+            m_videoState.readThreadFinished = true;
+            m_playerState = PlayerState::Stop;
+            Q_EMIT SIG_PlayerStateChanged(PlayerState::Stop);
             return;
         }
         //打开解码器
         if(avcodec_open2(pCodecCtx, pCodec, NULL) < 0) {
             qDebug()<< "Could not open codec." ;
+            avformat_close_input(&pFormatCtx);
+            m_videoState.readThreadFinished = true;
+            m_playerState = PlayerState::Stop;
+            Q_EMIT SIG_PlayerStateChanged(PlayerState::Stop);
+            return;
+        }
+        // 实测崩溃：网络被打断时 find_stream_info 会打一行
+        // "Could not find codec parameters ... unspecified size" 却仍返回 0，
+        // 宽高为 0 / 像素格式 NONE 一路传到 sws_getContext，FFmpeg 直接断言 abort。
+        if (pCodecCtx->width <= 0 || pCodecCtx->height <= 0
+                || pCodecCtx->pix_fmt == AV_PIX_FMT_NONE)
+        {
+            qWarning("[player] 视频参数不完整(%dx%d, fmt=%d)，放弃播放",
+                     pCodecCtx->width, pCodecCtx->height, int(pCodecCtx->pix_fmt));
+            avcodec_close(pCodecCtx);
+            avformat_close_input(&pFormatCtx);
+            m_videoState.readThreadFinished = true;
+            m_playerState = PlayerState::Stop;
+            Q_EMIT SIG_PlayerStateChanged(PlayerState::Stop);
             return;
         }
         //视频流
@@ -409,68 +479,79 @@ void VideoPlayer::  run()
         pAudioCodec = avcodec_find_decoder(pAudioCodecCtx ->codec_id);
         if (!pAudioCodec)
         {
-            qDebug()<< "Couldn't find decoder";
-            return;
-        }//打卡音频解码器
-        avcodec_open2(pAudioCodecCtx, pAudioCodec, NULL);
-        m_videoState.audio_st = pFormatCtx->streams[audioStream];
-        m_videoState.pAudioCodecCtx = pAudioCodecCtx;
-        //6.设置音频信息, 用来打开音频设备。
-        SDL_LockAudio();
-        wanted_spec.freq = pAudioCodecCtx->sample_rate;
-        switch (pFormatCtx->streams[audioStream]->codec->sample_fmt)
-        {
-        case AV_SAMPLE_FMT_U8:
-            wanted_spec.format = AUDIO_S8;
-            break;
-        case AV_SAMPLE_FMT_S16:
-            wanted_spec.format = AUDIO_S16SYS;
-            break;
-        default:
-            wanted_spec.format = AUDIO_S16SYS;
-            break;
-        };
-        //设置音频信息, 用来打开音频设备。
-        wanted_spec.freq = pAudioCodecCtx->sample_rate; //采样频率
-        wanted_spec.format = AUDIO_S16SYS; //精度
-        wanted_spec.channels = pAudioCodecCtx->channels; //通道数
-        wanted_spec.silence = 0; //设置静音值
-        wanted_spec.samples = SDL_AUDIO_BUFFER_SIZE; //采样点
-        wanted_spec.callback = audio_callback;//回调函数
-        wanted_spec.userdata = &m_videoState;///回调函数参数
-
-        //7.打开音频设备
-        m_videoState.audioID = SDL_OpenAudioDevice( NULL ,0,&wanted_spec, &spec,0);
-        if( m_videoState.audioID < 0 ) //第二次打开 audio 会返回-1
-        {
-            printf( "Couldn't open Audio: %s\n", SDL_GetError());
-            return;
+            // 没有音频解码器/打不开音频设备时不要 return：视频线程已经起来了，
+            // 直接 return 会把 readThreadFinished 留在 false、视频线程无人收尾。
+            // 降级成无声视频继续播（audioStream=-1 让读循环直接丢弃音频包）。
+            qWarning() << "[player] 音频解码器不可用，按无声继续播放";
+            m_videoState.audioStream = -1;
+            audioStream = -1;
         }
-        //设置参数，供解码时候用, swr_alloc_set_opts 的 in 部分参数
-        switch (pFormatCtx->streams[audioStream]->codec->sample_fmt)
+        else
         {
-        case AV_SAMPLE_FMT_U8:
-            m_videoState.out_frame.format = AV_SAMPLE_FMT_U8;
-            break;
-        case AV_SAMPLE_FMT_S16:
-            m_videoState.out_frame.format = AV_SAMPLE_FMT_S16;
-            break;
-        default:
-            m_videoState.out_frame.format = AV_SAMPLE_FMT_S16;
-            break;
-        };
-        m_videoState.out_frame.sample_rate = pAudioCodecCtx->sample_rate;
-        m_videoState.out_frame.channel_layout =
-                av_get_default_channel_layout(pAudioCodecCtx->channels);
-        m_videoState.out_frame.channels = pAudioCodecCtx->channels;
-        m_videoState.audioq = new PacketQueue;
-        //初始化队列
-        packet_queue_init(m_videoState.audioq);
-        m_videoState.audioFrame = av_frame_alloc();
-        SDL_UnlockAudio();
-        // SDL 播放声音 0 播放
-        SDL_PauseAudioDevice(m_videoState.audioID,0);
+            avcodec_open2(pAudioCodecCtx, pAudioCodec, NULL);
+            m_videoState.audio_st = pFormatCtx->streams[audioStream];
+            m_videoState.pAudioCodecCtx = pAudioCodecCtx;
+            //6.设置音频信息, 用来打开音频设备。
+            SDL_LockAudio();
+            wanted_spec.freq = pAudioCodecCtx->sample_rate;
+            switch (pFormatCtx->streams[audioStream]->codec->sample_fmt)
+            {
+            case AV_SAMPLE_FMT_U8:
+                wanted_spec.format = AUDIO_S8;
+                break;
+            case AV_SAMPLE_FMT_S16:
+                wanted_spec.format = AUDIO_S16SYS;
+                break;
+            default:
+                wanted_spec.format = AUDIO_S16SYS;
+                break;
+            };
+            //设置音频信息, 用来打开音频设备。
+            wanted_spec.freq = pAudioCodecCtx->sample_rate; //采样频率
+            wanted_spec.format = AUDIO_S16SYS; //精度
+            wanted_spec.channels = pAudioCodecCtx->channels; //通道数
+            wanted_spec.silence = 0; //设置静音值
+            wanted_spec.samples = SDL_AUDIO_BUFFER_SIZE; //采样点
+            wanted_spec.callback = audio_callback;//回调函数
+            wanted_spec.userdata = &m_videoState;///回调函数参数
 
+            //7.打开音频设备（SDL2 失败返回 0，不是 -1）
+            m_videoState.audioID = SDL_OpenAudioDevice( NULL ,0,&wanted_spec, &spec,0);
+            if( m_videoState.audioID == 0 )
+            {
+                qWarning("[player] 音频设备打开失败: %s，按无声继续播放", SDL_GetError());
+                m_videoState.audioStream = -1;
+                audioStream = -1;
+                SDL_UnlockAudio();
+            }
+            else
+            {
+                //设置参数，供解码时候用, swr_alloc_set_opts 的 in 部分参数
+                switch (pFormatCtx->streams[audioStream]->codec->sample_fmt)
+                {
+                case AV_SAMPLE_FMT_U8:
+                    m_videoState.out_frame.format = AV_SAMPLE_FMT_U8;
+                    break;
+                case AV_SAMPLE_FMT_S16:
+                    m_videoState.out_frame.format = AV_SAMPLE_FMT_S16;
+                    break;
+                default:
+                    m_videoState.out_frame.format = AV_SAMPLE_FMT_S16;
+                    break;
+                };
+                m_videoState.out_frame.sample_rate = pAudioCodecCtx->sample_rate;
+                m_videoState.out_frame.channel_layout =
+                        av_get_default_channel_layout(pAudioCodecCtx->channels);
+                m_videoState.out_frame.channels = pAudioCodecCtx->channels;
+                m_videoState.audioq = new PacketQueue;
+                //初始化队列
+                packet_queue_init(m_videoState.audioq);
+                m_videoState.audioFrame = av_frame_alloc();
+                SDL_UnlockAudio();
+                // SDL 播放声音 0 播放
+                SDL_PauseAudioDevice(m_videoState.audioID,0);
+            }
+        }
     }
     //    int64_t start_time = av_gettime();
     //    int64_t pts = 0; //当前视频帧的 pts
@@ -663,6 +744,7 @@ void VideoPlayer::  run()
     m_videoState.audioFrame = NULL;
     //回收资源之后,在最后添加读取文件线程退出标志.
     m_videoState.readThreadFinished = true;
+    m_phase.storeRelease(4);
     //视频自动结束 置标志位
     m_playerState = PlayerState::Stop;
 }
@@ -670,6 +752,13 @@ void VideoPlayer::  run()
 void VideoPlayer::setFileName(const QString &newFileName)
 {
     if( m_playerState != PlayerState::Stop ) return;
+    if (isRunning())
+    {
+        // 上一轮线程还没退干净（多为网络超时），这时 start() 会被 Qt 忽略，
+        // 界面会停在"Playing"但一帧都没有。宁可明确失败也不要假装在播。
+        qWarning("[player] 上一轮播放线程尚未退出，忽略本次开播请求");
+        return;
+    }
      m_fileName = newFileName;
      m_playerState = PlayerState::Playing;
      this->start();
@@ -698,31 +787,13 @@ void VideoPlayer::stop(bool isWait)
         m_quitDuringRun = true;
 
     m_videoState.quit = 1;
-    if( isWait ) //阻塞标志
+    if (isWait && QThread::currentThread() != this && isRunning())
     {
-        // 先等业务循环自己退出（quit 标志能打断阻塞中的网络读）
-        int guardMs = 0;
-        while(!m_videoState.readThreadFinished && guardMs < 5000)
-        {
-            SDL_Delay(10);
-            guardMs += 10;
-        }
-        if (!m_videoState.readThreadFinished)
-            qWarning("[player] 读取循环 5 秒内未退出，继续等待线程结束");
-
-        // 再等 QThread 真正结束。
-        // readThreadFinished 置位到 run() 返回之间还有几毫秒，
-        // 这期间 delete 掉 QThread 会触发 Qt 的
-        // "QThread: Destroyed while thread is still running" 并直接 abort。
-        if (QThread::currentThread() != this && isRunning())
-        {
-            if (!wait(3000))
-            {
-                qWarning("[player] 线程 3 秒内仍未结束，强制终止");
-                terminate();
-                wait(500);
-            }
-        }
+        // 只等线程自己退出：quit 能立刻打断读循环；仍在开流阶段时靠 timeout 兜底。
+        // 绝不 terminate()：强杀时线程可能正持有堆/SDL/FFmpeg 的锁，
+        // 且 Qt 会把线程状态直接抹掉，后续回调都在不完整的状态上跑。
+        if (!wait(4000))
+            qWarning("[player] 线程 4 秒内未结束（不再强杀，由调用方延迟销毁）");
     }
     //关闭SDL 音频设备
     if (m_videoState.audioID != 0)

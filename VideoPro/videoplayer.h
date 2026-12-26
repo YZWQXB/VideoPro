@@ -4,6 +4,7 @@
 #include <QThread>
 #include <QImage>
 #include <QCoreApplication>
+#include <QAtomicInt>
 #include "PackQueue.h"
 
 #define AVCODEC_MAX_AUDIO_FRAME_SIZE 192000 //1 second of 48khz 32bit audio
@@ -115,6 +116,9 @@ private:
     /// 与之相对：playMedia() 在开播前先 stop()，这次不该把 quit 带进新一轮，
     /// 否则 FFmpeg 的中断回调会在 avformat_open_input 里立刻返回 AVERROR_EXIT。
     bool m_quitDuringRun = false;
+    /// 打开流阶段（<3）中断回调必须返回 0：FFmpeg 4.2 在 HTTPS 打开路径里
+    /// 收到中断会原地忙等，线程退不出来。开流成功后再响应 quit/seek。
+    QAtomicInt m_phase;
     int m_volume;
 
 };
