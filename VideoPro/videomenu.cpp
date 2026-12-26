@@ -2031,8 +2031,9 @@ void VideoMenu::stopHoverPreview()
         if (player == nullptr)
             continue;
         disconnect(player, nullptr, this, nullptr);
+        // 非阻塞停止：只置 abort 标志，线程退出后经 finished -> deleteLater 自毁。
+        // 这里不能再 deleteLater（线程还没退时析构会触发 QThread abort）。
         player->stopPreview();
-        player->deleteLater();
     }
 }
 

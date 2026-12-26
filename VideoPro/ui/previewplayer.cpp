@@ -24,11 +24,22 @@ PreviewPlayer::PreviewPlayer(QObject *parent) :
     QThread(parent),
     m_abort(0)
 {
+    // 非阻塞停止后，对象不能由调用方立刻 delete（线程可能还在收尾）。
+    // 线程真正结束（finished 在退出前发出）后，由主线程事件循环 deleteLater 回收。
+    connect(this, &QThread::finished, this, &QObject::deleteLater);
 }
 
 PreviewPlayer::~PreviewPlayer()
 {
-    stopPreview();
+    m_abort.storeRelease(1);
+    if (isRunning())
+    {
+        // 正常路径不会走到这里（finished 之后才 deleteLater）。
+        // 兜底：绝不让 QThread 带着"仍在运行"被析构（Qt 会 qFatal/abort），
+        // 只能等它自己退出（open 阶段受 1.5s timeout 限制，最多几秒）。
+        if (!wait(8000))
+            qWarning("[preview] 析构时线程 8 秒仍未退出");
+    }
 }
 
 void PreviewPlayer::startPreview(const QString &url)
@@ -44,29 +55,11 @@ void PreviewPlayer::startPreview(const QString &url)
 
 void PreviewPlayer::stopPreview()
 {
+    // 只发停止请求，立即返回：悬停划过卡片时每次都会调用，
+    // 之前在这里 wait(2500)+terminate 会把 GUI 线程卡住数秒（"卡顿"的主要来源）。
+    // 线程收到 abort 后自行退出（开流阶段由 1.5s timeout 兜底），
+    // 退出后通过 finished -> deleteLater 自毁。
     m_abort.storeRelease(1);
-    if (!isRunning())
-        return;
-
-    QElapsedTimer stopClock;
-    stopClock.start();
-
-    // 中断回调会让 av_read_frame 立刻返回，正常几十毫秒就退出。
-    // 但万一卡在 open/读上（网络抖动），wait 超时后必须强制结束：
-    // QThread 在"仍在运行"状态下被销毁会触发 __fastfail（0xc0000602），直接崩进程。
-    if (!wait(2500))
-    {
-        static const char *kPhases[] = {"init", "net_init", "open_input", "streaminfo",
-                                        "read", "seek", "cleanup"};
-        const int ph = m_phase.loadAcquire();
-        qWarning("[preview] 线程 2.5 秒未退出（卡在 %s），强制终止",
-                 (ph >= 0 && ph < 7) ? kPhases[ph] : "?");
-        terminate();
-        wait(800);
-        return;
-    }
-    if (stopClock.elapsed() > 300)
-        qWarning("[preview] stopPreview 耗时 %lldms", static_cast<long long>(stopClock.elapsed()));
 }
 
 int PreviewPlayer::interruptCallback(void *opaque)

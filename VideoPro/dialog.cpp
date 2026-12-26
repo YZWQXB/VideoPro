@@ -60,7 +60,18 @@ Dialog::~Dialog()
     if (m_player != nullptr)
     {
         m_player->stop(true);
-        delete m_player;
+        if (m_player->isRunning())
+        {
+            // 线程还没退干净（多半卡在网络超时）：不能直接 delete。
+            // 断开与窗口的连接，等线程自己结束后 deleteLater 回收。
+            QObject::disconnect(m_player, nullptr, this, nullptr);
+            QObject::connect(m_player, &QThread::finished,
+                             m_player, &QObject::deleteLater);
+        }
+        else
+        {
+            delete m_player;
+        }
         m_player = nullptr;
     }
     delete ui;
