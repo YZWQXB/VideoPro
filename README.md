@@ -5,6 +5,8 @@
 - 客户端：浏览/搜索/收藏/观看历史、上传（分片续传）、内置播放器、电视频道、直播推流工作室
 - 服务端：账号体系、视频元数据、HLS 转码队列、上传会话、直播房间注册与状态推送（WebSocket）、nginx 静态分发
 
+> 当前版本：**v1.1**（2026-12-26）· 版本记录见 [§十](#十版本记录) · 客户端稳定性修复见 [§九](#九客户端稳定性修复2026-12-26)
+
 ---
 
 ## 一、目录结构
@@ -56,7 +58,7 @@ mingw32-make -j4
 
 - 产物在 `VideoPro/build/.../debug/VideoPro.exe`
 - 首次运行进「设置」填服务器 IP/端口，或直接用默认值
-- 调试入口：`--shot <png> <page>`、`--play <url> <png>`、`--seek-test <url> "5,30,60"`、`--shot-live <png>`
+- 调试入口：`--shot <png> <page>`、`--play <url> <png> [起始秒]`、`--seek-test <url> "5,30,60"`、`--shot-live <png>`、`--play-cycle <url> <轮数> <间隔ms> [起始秒]`（高频开关播放窗回归）、`--play-multi <url> <窗数> <秒>`（多窗口并发播放）、`--preview-abort <url> <delayMs> <轮数>`、`--preview-cycle <张数> <间隔ms>`（悬停预览回归）
 
 ### 服务端（Linux）
 
@@ -364,6 +366,8 @@ bash tools/run_matrix.sh <server_pid> docs/perf-data/2026-12-14   # 整组矩阵
 | 封面为何不加密 | 原生客户端无"混合内容"限制，封面非敏感数据；让封面也走 HTTPS 需额外分发 3MB OpenSSL DLL，收益不抵成本。如确有需要，把 `media/coverBase` 删掉即跟随 `publicBase`，并在客户端目录放 `libssl-1_1.dll`/`libcrypto-1_1.dll` |
 | 推流凭证 | 已改为登录下发的一次性凭证（`push_ticket` 表），10 分钟有效、用后即废；不再有固定密钥 |
 | 存储 | 单机本地文件系统，无副本、无对象存储；盘满需人工清理 |
+| 画面渲染 | 2026-12-26 起改回 CPU 软绘制（`QWidget` + `QPainter`），不再依赖 OpenGL/显卡驱动：多路 1080p 同时播放时 CPU 占用略升，但消除了 NVIDIA 驱动崩溃与显存 OOM（见 §九） |
+| 删除视频 | 物理删除且无回收站：删库行（收藏/历史级联）、HLS 切片、源文件、封面；转码进行中删除不会取消转码队列，可能留下孤儿切片/封面（见 §9.5） |
 | 跳转精度 | 默认 `-c copy` 切片只能切在源关键帧（5–8 秒颗粒）；开「精确跳转」重编码后为 2 秒 |
 | 倍速 | 播放器只保留 UI 占位，未实现真实变速 |
 | 转码 | 单队列串行，无并发与失败重试次数上限 |
@@ -371,3 +375,55 @@ bash tools/run_matrix.sh <server_pid> docs/perf-data/2026-12-14   # 整组矩阵
 ## 八、许可与来源
 
 客户端起源于课程项目 `recordvideo`（摄像头采集 + 推流），已并入本工程；`recordvideo/` 目录已移除，相关说明见 `docs/`。
+
+## 九、客户端稳定性修复（2026-12-26）
+
+> 起点是 12-25 / 12-26 测试时的崩溃日志：`nvoglv32.dll 0xc0000005`、`NVIDIA OpenGL Driver out of memory`、`libstdc++-6.dll 0x40000015`、`Qt5Cored.dll 0xc0000005`。每条都先定位/复现再修，复现与回归参数见 §三 调试入口。
+
+### 9.1 画面渲染：QOpenGLWidget → QWidget 软绘制（去 OpenGL）
+
+| | 说明 |
+| --- | --- |
+| 现象 | 直播工作室偶发 `nvoglv32.dll 0xc0000005`；改用 QPainter(GL) 后一分钟内出现 `NVIDIA OpenGL Driver out of memory`，随后新开播放窗黑屏、本地/收藏/历史"点不开"，最终 `libstdc++` abort |
+| 根因 | QPainter 在 QOpenGLWidget 上时，每个控件各带一个 256MB `QOpenGLTextureCache`，每帧一张新图 → 多窗口/长时间播放打满 32 位进程显存；驱动 OOM 后 GL 上下文创建失败 |
+| 修复 | `VideoPro/opengl/myopenglwidget.{h,cpp}` 改为普通 `QWidget`，`paintEvent` 用 `QPainter` 光栅绘制（类名保留，三处 `.ui` 不动；`QMutex` 保护帧、32 位格式归一、`update()` 只从 GUI 线程发）；`opengl/opengl.pri` 去掉 `QT += opengl` 与 `-lopengl32` |
+| 回归 | `--play` 本地续播、`--shot-live` 直播预览正常出画面；`--play-multi` 4 窗并发 HLS EXIT=0 |
+
+### 9.2 播放器流参数缺失 → FFmpeg 断言 abort
+
+- **复现**：`--play-cycle` 高频开关 HLS 播放窗（30 轮 × 300ms 左右）→ 进程退出码 3，日志 `Assertion desc failed at src/libswscale/swscale_internal.h:670`，前面是 `Could not find codec parameters ... unspecified size`。
+- **根因**：网络被打断时 `avformat_find_stream_info` 只打警告却仍返回 0，宽高 0 / 像素格式 NONE 传进 `sws_getContext`；另外找流/开解码器/音频失败等分支裸 `return`，不关输入也不置 `readThreadFinished`，下次关窗 `stop(true)` 死等 5 秒再 `terminate()`。
+- **修复**（`VideoPro/videoplayer.{h,cpp}`）：
+  - `QAtomicInt m_phase` 阶段门控：开流阶段（<3）`interrupt_callback` 返回 0，避免 FFmpeg 4.2 在 HTTPS open 收到中断后原地忙等卡死线程；开流成功后再响应 `quit` / `seek`
+  - 启动解码线程前校验 `width > 0 && height > 0 && pix_fmt != AV_PIX_FMT_NONE`；`video_thread` 里 `sws_getContext` 失败直接退出
+  - 开流后 / `find_stream_info` 后检查 `quit`；找流、开解码器、参数不完整等失败分支统一收尾（关输入 + `readThreadFinished` + Stop 状态）
+  - 音频解码器缺失 / 音频设备打开失败降级为无声播放；SDL2 设备失败判断由 `< 0` 改为 `== 0`
+  - `stop()` 不再 `terminate()`，只 `wait(4000)`；`setFileName()` 在上一轮线程未退时拒绝开播
+- **回归**：`--play-cycle` 30 轮 × 300ms × 3 次、40 轮 × 350ms，全部 EXIT=0、无断言。
+
+### 9.3 预览 / 播放窗口线程：卡顿与悬空指针崩溃
+
+- `PreviewPlayer::stopPreview()` 从 `wait(2500) + terminate` 改为**只置 abort 立即返回**（原来鼠标划过卡片每次停预览都会卡 GUI 数秒）；`Dialog::~Dialog()` 在线程未退时断连并等 `finished` 后 `deleteLater`，不硬删运行中的 `QThread`。
+- 预览对象的回收统一由 `VideoMenu::startHoverPreview` 连接 `finished`：**先从 `m_previews` 摘掉（比对指针）并清悬停状态，再 `deleteLater`**；`stopHoverPreview` 只断 `frameReady` 连接。
+  之前让 `PreviewPlayer` 自己在 `finished` 时 `deleteLater`，悬停的卡片视频被删（HLS 404 / 超时）预览线自己先结束时对象被删而表里留悬空指针，下一次 `stopHoverPreview` 的 `disconnect(player, ...)` 踩已释放内存 → 崩溃在 `Qt5Cored.dll 0xc0000005 @ QObject::disconnect`。
+- **回归**：`--preview-abort` 8 轮 stop 22–69ms 全部 `finished=1`；`--preview-cycle` 8 张 EXIT=0。
+
+### 9.4 上传队列：删掉视频后同一文件传不了
+
+| | 说明 |
+| --- | --- |
+| 现象 | 上传 → 首页/推荐页出现 → 右键删除 → 再选同一个文件，没有任何反应 |
+| 根因 | `UploadManager::addFiles()` 按路径跳过"队列里已有"的任务（已完成也算），任务完成后又一直留在 `m_tasks` 里；`pb_startUpload` 只在 `count()==0` 时弹选文件框；入队 0 条时静默返回 |
+| 修复（`net/uploadmanager.cpp`、`videomenu.cpp`） | 只跳过在途任务（等待 / 上传中 / 转码中）；同一路径的「已完成 / 失败」旧任务**原地重置**为「等待中」再传（表格同一文件只保留一行）；没有待传 / 在传任务时点「开始上传」会先弹选文件框；入队失败弹提示 |
+| 服务端 | 无需改动：没有内容级去重；删除后旧 `upload_task` 为 `status=1` 不参与续传匹配，重新上传会新建 uploadId 与 video |
+
+### 9.5 删除视频的定义（对照）
+
+首页/推荐卡片右键「删除视频」（`C2S_VIDEO_DELETE 0x0044` → `videohandler::handleVideoDelete`）是**物理删除**，只有上传者本人可删（服务端按 `uid` 再校验一次）。删除内容：`video` 行（`favorite` / `watch_history` 外键 `ON DELETE CASCADE` 一起删）、`/var/media/hls/<分类>/<vid>/` 整个切片目录、`raw_path` 源文件（`/var/media/categories/<分类>/<vid>.<ext>`）、`/var/media/cover/<vid>.jpg`，并失效 `vp:detail:<vid>` 与列表/总数/推荐池缓存。无软删除、不可恢复；`upload_task` 记录保留；正在转码时删除不会取消转码队列（可能留下孤儿切片/封面，属已知小缺口）。
+
+## 十、版本记录
+
+| 版本 | 日期 | 说明 |
+| --- | --- | --- |
+| **v1.1** | 2026-12-26 | 服务端 Phase 1–4 性能优化（Redis 读缓存 + 熔断降级、游标分页与 ngram 全文索引、上传/登录线程池卸载、登录失败限流，见 §6.7 / §6.8）；客户端稳定性修复（去 OpenGL 改软绘制、FFmpeg 断言 abort、预览/播放线程退出治理、删除后可重传同一文件，见 §九） |
+| v1.0 | 2026-11-18 | 首个完整交付版本（`794d49b`，tag `v1.0`） |
