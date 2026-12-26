@@ -154,7 +154,9 @@ int main(int argc, char *argv[])
                               || arg1 == QStringLiteral("--ui-check")
                               || arg1 == QStringLiteral("--logout-check")
                               || arg1 == QStringLiteral("--preview-abort")
-                              || arg1 == QStringLiteral("--preview-cycle"));
+                              || arg1 == QStringLiteral("--preview-cycle")
+                              || arg1 == QStringLiteral("--play-multi")
+                              || arg1 == QStringLiteral("--play-cycle"));
 
     if (shotLogin || shotRegister)
     {
@@ -392,10 +394,12 @@ int main(int argc, char *argv[])
                 QThread::msleep(delay);
                 QElapsedTimer t;
                 t.start();
-                p->stopPreview();
-                qInfo("[pabort] round=%d delay=%d stop_ms=%lld running=%d",
-                      i, delay, static_cast<long long>(t.elapsed()), int(p->isRunning()));
-                delete p;
+                p->stopPreview();            // 只置标志、立即返回（不再阻塞 GUI 线程）
+                const bool done = p->wait(6000);   // 调试口径：等线程真正退出的耗时
+                qInfo("[pabort] round=%d delay=%d stop_ms=%lld finished=%d",
+                      i, delay, static_cast<long long>(t.elapsed()), int(done));
+                if (done)
+                    delete p;                // 未退出则让它 finished 后自毁，不能强删
             }
             qApp->quit();
         });
@@ -794,6 +798,44 @@ int main(int argc, char *argv[])
                 dialog->grab().save(arg3);
             qApp->quit();
         });
+        return a.exec();
+    }
+
+    // 调试用：--play-multi <url> <n> <seconds> 同时开 N 个播放窗口
+    // （模拟在收藏/历史/本地连续点开多张卡片而不关旧窗口）
+    if (arg1 == QStringLiteral("--play-multi"))
+    {
+        const int count = qBound(1, args.value(2).toInt(), 8);
+        const int seconds = args.value(3).toInt() > 0 ? args.value(3).toInt() : 10;
+        for (int i = 0; i < count; ++i)
+        {
+            auto *dialog = new Dialog();
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->playMedia(arg2, QStringLiteral("多窗口测试%1").arg(i));
+            dialog->show();
+        }
+        QTimer::singleShot(seconds * 1000, []() { qApp->quit(); });
+        return a.exec();
+    }
+
+    // 调试用：--play-cycle <url> <rounds> <msPerRound> [startSec]
+    // 打开 → 播放 → 关闭 → 再开，模拟在收藏/历史/本地之间连续点播
+    if (arg1 == QStringLiteral("--play-cycle"))
+    {
+        const int rounds = args.value(2).toInt() > 0 ? args.value(2).toInt() : 6;
+        const int gap = args.value(3).toInt() > 0 ? args.value(3).toInt() : 1200;
+        const int startSec = args.value(4).toInt();
+        for (int i = 0; i < rounds; ++i)
+        {
+            QTimer::singleShot(i * gap, [i, gap, startSec, arg2]() {
+                auto *dialog = new Dialog();
+                dialog->setAttribute(Qt::WA_DeleteOnClose);
+                dialog->playMedia(arg2, QStringLiteral("循环测试%1").arg(i), startSec);
+                dialog->show();
+                QTimer::singleShot(gap - 200, dialog, [dialog]() { dialog->close(); });
+            });
+        }
+        QTimer::singleShot(rounds * gap + 1500, []() { qApp->quit(); });
         return a.exec();
     }
 
